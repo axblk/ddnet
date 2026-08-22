@@ -60,6 +60,7 @@ CGameWorld::CGameWorld()
 	m_pGameServer = nullptr;
 	m_pConfig = nullptr;
 	m_pServer = nullptr;
+	m_pCollision = nullptr;
 
 	m_Paused = false;
 	m_ResetRequested = false;
@@ -84,7 +85,30 @@ void CGameWorld::SetGameServer(CGameContext *pGameServer)
 void CGameWorld::Init(CCollision *pCollision, CTuningParams *pTuningList)
 {
 	m_Core.InitSwitchers(pCollision->m_HighestSwitchNumber);
+	m_pCollision = pCollision;
 	m_pTuningList = pTuningList;
+}
+
+int CGameWorld::GameTick() const
+{
+	return m_pServer->Tick();
+}
+
+int CGameWorld::GameTickSpeed() const
+{
+	return m_pServer->TickSpeed();
+}
+
+int CGameWorld::AllocSnapId()
+{
+	// -1 for "the server has no id left", which is what the predicted world
+	// says for every entity: an entity without an id is simply not snapped.
+	return m_pServer->SnapNewId().value_or(-1);
+}
+
+void CGameWorld::FreeSnapId(int Id)
+{
+	m_pServer->SnapFreeId(Id);
 }
 
 int CGameWorld::FindEntities(vec2 Pos, float Radius, CEntity **ppEnts, int Max, int Type)

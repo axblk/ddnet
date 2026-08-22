@@ -30,8 +30,6 @@ enum
 
 class CCharacter : public CEntity
 {
-	MACRO_ALLOC_POOL_ID()
-
 	// need to use core
 	friend class CSaveTee;
 	friend class CSaveHotReloadTee;

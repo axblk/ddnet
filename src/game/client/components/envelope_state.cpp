@@ -57,6 +57,33 @@ void CEnvelopeState::EnvelopeEval(int TimeOffsetMillis, int EnvelopeIndex, Color
 {
 	dbg_assert(m_pEnvelopePoints != nullptr, "Envelope state not initialized");
 
+	if(m_OnlineOnly)
+	{
+		if(m_CachedTime != m_CacheTime)
+		{
+			m_CacheTime = m_CachedTime;
+			m_vCache.clear();
+		}
+		if(EnvelopeIndex >= 0)
+		{
+			for(const SCacheEntry &Entry : m_vCache)
+			{
+				if(Entry.m_TimeOffsetMillis == TimeOffsetMillis && Entry.m_EnvelopeIndex == EnvelopeIndex && Entry.m_RequestedChannels == Channels)
+				{
+					if(Entry.m_ResultChannels >= 1)
+						Result.r = Entry.m_Result.r;
+					if(Entry.m_ResultChannels >= 2)
+						Result.g = Entry.m_Result.g;
+					if(Entry.m_ResultChannels >= 3)
+						Result.b = Entry.m_Result.b;
+					if(Entry.m_ResultChannels >= 4)
+						Result.a = Entry.m_Result.a;
+					return;
+				}
+			}
+		}
+	}
+
 	if(EnvelopeIndex < 0)
 	{
 		return;
@@ -72,6 +99,7 @@ void CEnvelopeState::EnvelopeEval(int TimeOffsetMillis, int EnvelopeIndex, Color
 	{
 		return;
 	}
+	const size_t RequestedChannels = Channels;
 	Channels = std::min({Channels, (size_t)pEnvelope->m_Channels, (size_t)CEnvPoint::MAX_CHANNELS});
 
 	m_pEnvelopePoints->SetPointsRange(pEnvelope->m_StartPoint, pEnvelope->m_NumPoints);
@@ -81,4 +109,6 @@ void CEnvelopeState::EnvelopeEval(int TimeOffsetMillis, int EnvelopeIndex, Color
 	}
 
 	CRenderMap::RenderEvalEnvelope(m_pEnvelopePoints.get(), m_CachedTime + std::chrono::milliseconds(TimeOffsetMillis), Result, Channels);
+	if(m_OnlineOnly)
+		m_vCache.push_back({TimeOffsetMillis, EnvelopeIndex, RequestedChannels, Channels, Result});
 }

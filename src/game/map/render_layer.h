@@ -84,6 +84,8 @@ protected:
 	void UseTexture(IGraphics::CTextureHandle TextureHandle);
 	virtual IGraphics::CTextureHandle GetTexture() const = 0;
 	virtual void InitCallback() const;
+	// Whether the layer is textured, even if the texture is still loading
+	virtual bool HasTexture() const = 0;
 
 	bool m_TileAndQuadBuffering = true;
 	class IMap *m_pMap = nullptr;
@@ -111,6 +113,7 @@ protected:
 	{
 		return IGraphics::CTextureHandle();
 	}
+	bool HasTexture() const override { return false; }
 
 	const CMapItemGroup *m_pGroup;
 };
@@ -137,14 +140,10 @@ protected:
 	virtual ColorRGBA GetRenderColor(const CRenderLayerParams &Params) const;
 	virtual void InitTileData();
 	virtual void GetTileData(unsigned char *pIndex, unsigned char *pFlags, int *pAngleRotate, unsigned int x, unsigned int y, int CurOverlay) const;
-	IGraphics::CTextureHandle GetTexture() const override { return m_TextureHandle; }
+	IGraphics::CTextureHandle GetTexture() const override;
+	bool HasTexture() const override;
 	virtual bool IsDesignLayer() const { return true; }
 	const CTile *m_pTiles = nullptr;
-
-private:
-	IGraphics::CTextureHandle m_TextureHandle;
-
-protected:
 	class CTileLayerVisuals : public CRenderComponent
 	{
 	public:
@@ -241,7 +240,8 @@ public:
 	void Unload() override;
 
 protected:
-	IGraphics::CTextureHandle GetTexture() const override { return m_TextureHandle; }
+	IGraphics::CTextureHandle GetTexture() const override;
+	bool HasTexture() const override;
 
 	class CQuadLayerVisuals : public CRenderComponent
 	{
@@ -279,9 +279,6 @@ protected:
 
 	std::vector<CQuadCluster> m_vQuadClusters;
 	const CQuad *m_pQuads = nullptr;
-
-private:
-	IGraphics::CTextureHandle m_TextureHandle;
 };
 
 class CRenderLayerEntityBase : public CRenderLayerTile
@@ -295,6 +292,7 @@ protected:
 	ColorRGBA GetRenderColor(const CRenderLayerParams &Params) const override { return ColorRGBA(1.0f, 1.0f, 1.0f, Params.m_EntityOverlayVal / 100.0f); }
 	IGraphics::CTextureHandle GetTexture() const override;
 	bool IsDesignLayer() const override { return false; }
+	bool HasTexture() const override { return true; }
 };
 
 class CRenderLayerEntityGame final : public CRenderLayerEntityBase

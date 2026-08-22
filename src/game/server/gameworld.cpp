@@ -191,7 +191,7 @@ void CGameWorld::Reset()
 	}
 	RemoveEntities();
 
-	GameServer()->m_pController->OnReset();
+	GameServer()->GameHost().Controller()->OnReset();
 	RemoveEntities();
 
 	m_ResetRequested = false;
@@ -243,8 +243,21 @@ void CGameWorld::RemoveEntities()
 	}
 }
 
+void CGameWorld::SetDDNetPhysics(bool DDNetPhysics)
+{
+	m_DDNetPhysics = DDNetPhysics;
+	UpdatePhysicsRules();
+}
+
+void CGameWorld::UpdatePhysicsRules()
+{
+	m_Core.m_PhysicsRules = m_DDNetPhysics ? CPhysicsRules::DDNetFromConfig() : CPhysicsRules();
+}
+
 void CGameWorld::Tick()
 {
+	UpdatePhysicsRules();
+
 	if(m_ResetRequested)
 		Reset();
 
@@ -255,7 +268,7 @@ void CGameWorld::Tick()
 		{
 			// It's important to call PreTick() and Tick() after each other.
 			// If we call PreTick() before, and Tick() after other entities have been processed, it causes physics changes such as a stronger shotgun or grenade.
-			if(g_Config.m_SvNoWeakHook && i == ENTTYPE_CHARACTER)
+			if(!m_Core.m_PhysicsRules.m_WeakHook && i == ENTTYPE_CHARACTER)
 			{
 				CEntityIterator Iterator(this, m_apFirstEntityTypes[ENTTYPE_CHARACTER]);
 				Iterator.AllowEntityRemoval();
@@ -307,22 +320,6 @@ void CGameWorld::Tick()
 		pChar->m_StrongWeakId = StrongWeakId;
 		StrongWeakId++;
 	}
-}
-
-ESaveResult CGameWorld::BlocksSave(int ClientId)
-{
-	// check all objects
-	for(CEntity *pFirstEntity : m_apFirstEntityTypes)
-	{
-		CEntityIterator Iterator(this, pFirstEntity);
-		while(CEntity *pEnt = Iterator.Next())
-		{
-			ESaveResult Result = pEnt->BlocksSave(ClientId);
-			if(Result != ESaveResult::SUCCESS)
-				return Result;
-		}
-	}
-	return ESaveResult::SUCCESS;
 }
 
 void CGameWorld::SwapClients(int Client1, int Client2)

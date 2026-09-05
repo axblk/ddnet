@@ -472,7 +472,7 @@ int main(int argc, const char **argv)
 	MapRenderer.OnInit(&Graphics, nullptr, &RenderMap);
 
 	CMapRenderEnvelopeEval EnvelopeEval(pMap.get(), TimeOffsetMillis);
-	MapRenderer.Load(RENDERTYPE_FULL_DESIGN, &Layers, &MapImages, &EnvelopeEval, std::nullopt, false);
+	MapRenderer.Load(RENDERTYPE_FULL_DESIGN, &Layers, &MapImages, &EnvelopeEval, std::nullopt);
 
 	// Override the forced viewport from AdjustViewport (which clamps aspect ratio)
 	Graphics.SetScreenSize(OutputWidth, OutputHeight);

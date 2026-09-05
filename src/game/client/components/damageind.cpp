@@ -12,6 +12,7 @@
 #include <generated/client_data.h>
 
 #include <game/client/gameclient.h>
+#include <game/client/render.h>
 
 #include <algorithm>
 
@@ -70,9 +71,9 @@ void CDamageInd::OnInit()
 
 	m_DamageIndQuadContainerIndex = Graphics()->CreateQuadContainer(false);
 	float ScaleX, ScaleY;
-	Graphics()->GetSpriteScale(SPRITE_STAR1, ScaleX, ScaleY);
+	RenderTools()->GetSpriteScale(SPRITE_STAR1, ScaleX, ScaleY);
 	Graphics()->QuadsSetSubset(0.0f, 0.0f, 1.0f, 1.0f);
-	Graphics()->QuadContainerAddSprite(m_DamageIndQuadContainerIndex, 48.0f * ScaleX, 48.0f * ScaleY);
+	RenderTools()->QuadContainerAddSprite(m_DamageIndQuadContainerIndex, 48.0f * ScaleX, 48.0f * ScaleY);
 	Graphics()->QuadContainerUpload(m_DamageIndQuadContainerIndex);
 
 	m_ExpandSize = std::max(ScaleX, ScaleY) * 24.0f;

@@ -70,7 +70,7 @@ void CCamera::ScaleZoom(float Factor)
 
 float CCamera::MaxZoomLevel()
 {
-	return (g_Config.m_ClLimitMaxZoomLevel) ? ((Graphics()->IsTileBufferingEnabled() ? 240 : 30)) : 2000;
+	return g_Config.m_ClLimitMaxZoomLevel ? 240 : 2000;
 }
 
 float CCamera::MinZoomLevel()

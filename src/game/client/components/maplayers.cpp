@@ -30,6 +30,11 @@ CCamera *CMapLayers::GetCurCamera()
 	return &GameClient()->m_Camera;
 }
 
+void CMapLayers::OnShutdown()
+{
+	m_MapRenderer.Clear();
+}
+
 void CMapLayers::OnMapLoad()
 {
 	char aCaption[64 + MAX_MAP_LENGTH];
@@ -44,7 +49,7 @@ void CMapLayers::OnMapLoad()
 
 	m_EnvEvaluator = CEnvelopeState(m_pLayers->Map(), m_OnlineOnly);
 	m_EnvEvaluator.OnInterfacesInit(GameClient());
-	m_MapRenderer.Load(m_Type, m_pLayers, m_pImages, &m_EnvEvaluator, ProgressBarCallback, true);
+	m_MapRenderer.Load(m_Type, m_pLayers, m_pImages, &m_EnvEvaluator, ProgressBarCallback);
 }
 
 void CMapLayers::OnStateChange(int NewState, int OldState)

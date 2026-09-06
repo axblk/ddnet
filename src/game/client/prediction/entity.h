@@ -36,6 +36,7 @@ public:
 	CTuningParams *TuningList() { return GameWorld()->TuningList(); }
 	CTuningParams *GetTuning(int i) { return GameWorld()->GetTuning(i); }
 	class CCollision *Collision() { return GameWorld()->Collision(); }
+	const CEntity *TypeNext() const { return m_pNextTypeEntity; }
 	const vec2 &GetPos() const { return m_Pos; }
 	float GetProximityRadius() const { return m_ProximityRadius; }
 	virtual bool CanCollide(int ClientId) { return true; }
@@ -53,10 +54,11 @@ public:
 
 	int m_SnapTicks;
 	int m_DestroyTick;
-	int m_LastRenderTick;
+	int m_LastPresentationTick;
 	CEntity *m_pParent;
 	CEntity *m_pChild;
 	CEntity *NextEntity() { return m_pNextTypeEntity; }
+	const CEntity *NextEntity() const { return m_pNextTypeEntity; }
 	void Keep()
 	{
 		m_SnapTicks = 0;

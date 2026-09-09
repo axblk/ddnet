@@ -367,7 +367,7 @@ static void net_addr_apply_url_types(NETADDR *addr, int url_types)
 			addr->type |= NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6;
 		}
 	}
-	addr->type |= url_types & (NETTYPE_TW7 | NETTYPE_QUIC | NETTYPE_WEBSOCKET_TLS);
+	addr->type |= url_types & (NETTYPE_TW7 | NETTYPE_QUIC | NETTYPE_WEBTRANSPORT | NETTYPE_WEBSOCKET_TLS);
 }
 
 int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t host_buf_size)
@@ -380,6 +380,7 @@ int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t 
 		{"tw-0.6+udp://", 0},
 		{"tw-0.7+udp://", NETTYPE_TW7},
 		{"ddnet+quic://", NETTYPE_QUIC},
+		{"ddnet+wt://", NETTYPE_QUIC | NETTYPE_WEBTRANSPORT},
 		{"ddnet-20+ws://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6},
 		{"ddnet-20+wss://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS},
 	};
@@ -468,6 +469,10 @@ void net_addr_url_str(const NETADDR *addr, char *string, int max_length, bool ad
 	if(addr->type & NETTYPE_TW7)
 	{
 		scheme = "tw-0.7+udp://";
+	}
+	else if(addr->type & NETTYPE_WEBTRANSPORT)
+	{
+		scheme = "ddnet+wt://";
 	}
 	else if(addr->type & NETTYPE_QUIC)
 	{

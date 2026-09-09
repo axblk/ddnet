@@ -1226,6 +1226,7 @@ if(NETWORKING_QUIC)
     tw06.rs
     tw07.rs
     util.rs
+    webtransport.rs
     wire.rs
     # tidy-alphabetical-end
   )

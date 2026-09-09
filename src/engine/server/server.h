@@ -481,6 +481,7 @@ public:
 #if defined(CONF_WEBSOCKETS)
 	static void ConReloadWebsocketCert(IConsole::IResult *pResult, void *pUserData);
 #endif
+	static void ConReloadTlsCert(IConsole::IResult *pResult, void *pUserData);
 
 	static void ConchainSpecialInfoupdate(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData);
 	static void ConchainMaxclientsperipUpdate(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData);

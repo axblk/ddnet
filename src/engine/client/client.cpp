@@ -689,6 +689,7 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 #endif
 		const bool Sixup = (NextAddr.type & NETTYPE_TW7) != 0;
 		const bool Quic = (NextAddr.type & NETTYPE_QUIC) != 0;
+		const bool WebTransport = (NextAddr.type & NETTYPE_WEBTRANSPORT) != 0;
 		if(NumConnectAddrs == (int)std::size(aConnectAddrs))
 		{
 			log_warn("client", "too many connect addresses, ignoring %s", aBuffer);
@@ -702,7 +703,7 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 			OnlySixup = false;
 		if(Quic)
 		{
-			NextAddr.type |= NETTYPE_QUIC;
+			NextAddr.type |= NETTYPE_QUIC | (WebTransport ? NETTYPE_WEBTRANSPORT : 0);
 			const char *pFragment = str_find(aBuffer, "#");
 			if(pFragment != nullptr && pFragment[1] != '\0')
 			{

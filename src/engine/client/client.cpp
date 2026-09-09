@@ -669,16 +669,24 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 			OnlySixup = false;
 		if(Quic || WebSocket)
 		{
+			// As the masterserver lists it; a fragment with other keys, like a
+			// browser's certificate hashes, pins nothing.
 			const char *pFragment = str_find(aBuffer, "#");
 			if(pFragment != nullptr && pFragment[1] != '\0')
 			{
-				const char *pIdentity = str_startswith(pFragment + 1, "identity-sha256=");
-				if(pIdentity == nullptr)
+				pFragment += 1;
+				const char *pIdentity = str_startswith(pFragment, "identity-sha256=");
+				if(pIdentity == nullptr && str_find(pFragment, "=") == nullptr && str_comp(pFragment, "webpki") != 0)
 				{
 					log_error("client", "the fragment of %s pins no identity", aBuffer);
 					continue;
 				}
-				str_copy(aConnectIdentity, pIdentity);
+				if(pIdentity != nullptr)
+				{
+					str_copy(aConnectIdentity, pIdentity);
+					if(char *pComma = (char *)str_find(aConnectIdentity, ","))
+						*pComma = '\0';
+				}
 			}
 		}
 
@@ -2012,8 +2020,9 @@ void CClient::ProcessServerPacket(CNetChunk *pPacket, int Conn, bool Dummy)
 			{
 				NETADDR ServerAddr = ServerAddress();
 				ServerAddr.port = RedirectPort;
-				char aAddr[NETADDR_MAXSTRSIZE];
-				net_addr_str(&ServerAddr, aAddr, sizeof(aAddr), true);
+				// As a URL, so that the transport stays.
+				char aAddr[NETADDR_URL_MAXSTRSIZE];
+				net_addr_url_str(&ServerAddr, aAddr, sizeof(aAddr), true);
 				Connect(aAddr);
 			}
 			else

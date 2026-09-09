@@ -727,7 +727,9 @@ void CServerBrowser::QueueRequest(CServerEntry *pEntry)
 	m_NumRequests++;
 }
 
-static void ServerBrowserFormatAddresses(char *pBuffer, int BufferSize, NETADDR *pAddrs, int NumAddrs)
+// The identity rides along as the fragment of every address whose
+// transport pins by it, so that connecting to what the box holds pins.
+static void ServerBrowserFormatAddresses(char *pBuffer, int BufferSize, const NETADDR *pAddrs, int NumAddrs, const char *pIdentity)
 {
 	pBuffer[0] = '\0';
 	for(int i = 0; i < NumAddrs; i++)
@@ -736,9 +738,14 @@ static void ServerBrowserFormatAddresses(char *pBuffer, int BufferSize, NETADDR 
 		{
 			str_append(pBuffer, ",", BufferSize);
 		}
-		char aIpAddr[NETADDR_URL_MAXSTRSIZE];
-		net_addr_url_str(&pAddrs[i], aIpAddr, sizeof(aIpAddr), true);
-		str_append(pBuffer, aIpAddr, BufferSize);
+		char aAddr[NETADDR_URL_MAXSTRSIZE];
+		net_addr_url_str(&pAddrs[i], aAddr, sizeof(aAddr), true);
+		str_append(pBuffer, aAddr, BufferSize);
+		if(pIdentity[0] != '\0' && (pAddrs[i].type & (NETTYPE_QUIC | NETTYPE_WEBSOCKET)) != 0)
+		{
+			str_append(pBuffer, "#identity-sha256=", BufferSize);
+			str_append(pBuffer, pIdentity, BufferSize);
+		}
 	}
 }
 
@@ -756,6 +763,8 @@ void CServerBrowser::SetInfo(CServerEntry *pEntry, const CServerInfo &Info) cons
 	str_copy(aCommunityId, pEntry->m_Info.m_aCommunityId);
 	str_copy(aCommunityCountry, pEntry->m_Info.m_aCommunityCountry);
 	str_copy(aCommunityType, pEntry->m_Info.m_aCommunityType);
+	char aIdentity[sizeof(pEntry->m_Info.m_aIdentity)];
+	str_copy(aIdentity, pEntry->m_Info.m_aIdentity);
 
 	pEntry->m_Info = Info;
 	pEntry->m_Info.m_Favorite = Favorite;
@@ -763,7 +772,13 @@ void CServerBrowser::SetInfo(CServerEntry *pEntry, const CServerInfo &Info) cons
 	pEntry->m_Info.m_ServerIndex = ServerIndex;
 	mem_copy(pEntry->m_Info.m_aAddresses, aAddresses, sizeof(pEntry->m_Info.m_aAddresses));
 	pEntry->m_Info.m_NumAddresses = NumAddresses;
-	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses);
+	// Only the masterserver's list knows the identity; an answer from the
+	// server itself must not take it away.
+	if(pEntry->m_Info.m_aIdentity[0] == '\0')
+	{
+		str_copy(pEntry->m_Info.m_aIdentity, aIdentity);
+	}
+	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses, pEntry->m_Info.m_aIdentity);
 	str_copy(pEntry->m_Info.m_aCommunityId, aCommunityId);
 	str_copy(pEntry->m_Info.m_aCommunityCountry, aCommunityCountry);
 	str_copy(pEntry->m_Info.m_aCommunityType, aCommunityType);
@@ -877,7 +892,7 @@ CServerBrowser::CServerEntry *CServerBrowser::Add(const NETADDR *pAddrs, int Num
 
 	pEntry->m_Info.m_Latency = 999;
 	pEntry->m_Info.m_HasRank = CServerInfo::RANK_UNAVAILABLE;
-	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses);
+	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses, pEntry->m_Info.m_aIdentity);
 	UpdateServerCommunity(&pEntry->m_Info);
 	str_copy(pEntry->m_Info.m_aName, pEntry->m_Info.m_aAddress);
 
@@ -915,7 +930,7 @@ CServerBrowser::CServerEntry *CServerBrowser::ReplaceEntry(CServerEntry *pEntry,
 
 	pEntry->m_Info.m_Latency = 999;
 	pEntry->m_Info.m_HasRank = CServerInfo::RANK_UNAVAILABLE;
-	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses);
+	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses, pEntry->m_Info.m_aIdentity);
 	UpdateServerCommunity(&pEntry->m_Info);
 	str_copy(pEntry->m_Info.m_aName, pEntry->m_Info.m_aAddress);
 

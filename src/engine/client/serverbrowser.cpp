@@ -57,7 +57,7 @@ static bool MatchesExactly(const char *a, const char *b)
 static NETADDR CommunityAddressKey(const NETADDR &Addr)
 {
 	NETADDR AddressKey = Addr;
-	AddressKey.type &= ~NETTYPE_TW7;
+	AddressKey.type &= ~(NETTYPE_TW7 | NETTYPE_QUIC);
 	return AddressKey;
 }
 

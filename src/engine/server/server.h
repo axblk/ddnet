@@ -478,9 +478,6 @@ public:
 
 	static void ConReloadAnnouncement(IConsole::IResult *pResult, void *pUserData);
 	static void ConReloadMaplist(IConsole::IResult *pResult, void *pUserData);
-#if defined(CONF_WEBSOCKETS)
-	static void ConReloadWebsocketCert(IConsole::IResult *pResult, void *pUserData);
-#endif
 	static void ConReloadTlsCert(IConsole::IResult *pResult, void *pUserData);
 
 	static void ConchainSpecialInfoupdate(IConsole::IResult *pResult, void *pUserData, IConsole::FCommandCallback pfnCallback, void *pCallbackUserData);

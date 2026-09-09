@@ -642,9 +642,6 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 	const char *pNextAddr = pAddress;
 	char aBuffer[128];
 	bool OnlySixup = true;
-#if defined(CONF_PLATFORM_EMSCRIPTEN)
-	bool SecureWebsockets = false;
-#endif
 	// The identity a QUIC address pins, from its fragment; nothing if none does.
 	char aConnectIdentity[65] = "";
 	while((pNextAddr = str_next_token(pNextAddr, ",", aBuffer, sizeof(aBuffer))))
@@ -655,41 +652,10 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 			log_error("client", "could not find address of %s", aBuffer);
 			continue;
 		}
-#if defined(CONF_PLATFORM_EMSCRIPTEN)
-		// Emscripten tunnels all traffic through websockets, so websocket addresses are
-		// used like normal addresses and only their scheme is applied. The scheme is a
-		// single global setting and all addresses are connected to at once, so they must
-		// agree on it.
-		bool Secure = net_websocket_secure_default();
-		if((NextAddr.type & (NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6)) != 0)
-		{
-			Secure = (NextAddr.type & NETTYPE_WEBSOCKET_TLS) != 0;
-			const bool Ipv4 = (NextAddr.type & NETTYPE_WEBSOCKET_IPV4) != 0;
-			NextAddr.type &= ~(NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS);
-			NextAddr.type |= Ipv4 ? NETTYPE_IPV4 : NETTYPE_IPV6;
-		}
-		if(NumConnectAddrs != 0 && Secure != SecureWebsockets)
-		{
-			log_error("client", "connect addresses must all use the same websocket scheme, ignoring %s", aBuffer);
-			continue;
-		}
-		SecureWebsockets = Secure;
-#else
-		if((NextAddr.type & NETTYPE_WEBSOCKET_TLS) != 0)
-		{
-			log_error("client", "secure websockets (ddnet-20+wss://) are not supported by this client");
-			continue;
-		}
-		if((NextAddr.type & (NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6)) != 0 &&
-			(m_aNetClient[CONN_MAIN].NetType() & (NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6)) == 0)
-		{
-			log_error("client", "websockets (ddnet-20+ws://) are not supported by this client");
-			continue;
-		}
-#endif
 		const bool Sixup = (NextAddr.type & NETTYPE_TW7) != 0;
 		const bool Quic = (NextAddr.type & NETTYPE_QUIC) != 0;
 		const bool WebTransport = (NextAddr.type & NETTYPE_WEBTRANSPORT) != 0;
+		const bool WebSocket = (NextAddr.type & NETTYPE_WEBSOCKET) != 0;
 		if(NumConnectAddrs == (int)std::size(aConnectAddrs))
 		{
 			log_warn("client", "too many connect addresses, ignoring %s", aBuffer);
@@ -701,9 +667,8 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 		}
 		if(!Sixup)
 			OnlySixup = false;
-		if(Quic)
+		if(Quic || WebSocket)
 		{
-			NextAddr.type |= NETTYPE_QUIC | (WebTransport ? NETTYPE_WEBTRANSPORT : 0);
 			const char *pFragment = str_find(aBuffer, "#");
 			if(pFragment != nullptr && pFragment[1] != '\0')
 			{
@@ -740,10 +705,6 @@ void CClient::Connect(const char *pAddress, const char *pPassword)
 		AddWarning(Warning);
 		return;
 	}
-
-#if defined(CONF_PLATFORM_EMSCRIPTEN)
-	net_websocket_set_secure(SecureWebsockets);
-#endif
 
 	m_ConnectionId = RandomUuid();
 	ServerInfoRequest();
@@ -5169,9 +5130,6 @@ int main(int argc, const char **argv)
 #endif
 #if defined(CONF_VIDEORECORDER)
 			" + videorecorder"
-#endif
-#if defined(CONF_WEBSOCKETS)
-			" + websockets"
 #endif
 			"\n"
 			"Game version: %s %s %s\n"

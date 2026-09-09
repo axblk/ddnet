@@ -41,7 +41,6 @@ jobs:
           libsqlite3-dev \
           libswresample-dev \
           libswscale-dev \
-          libwebsockets-dev \
           libx264-dev \
           lld-20 \
           ninja-build \
@@ -84,6 +83,5 @@ jobs:
           -DUPNP=ON \
           -DVIDEORECORDER=ON \
           -DVULKAN=ON \
-          -DWEBSOCKETS=ON \
           -Werror=dev ..
         cmake --build . --config Debug --target everything testrunner -- -k 0

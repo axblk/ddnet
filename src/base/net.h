@@ -117,10 +117,8 @@ void net_addr_str(const NETADDR *addr, char *string, int max_length, bool add_po
  * @return `> 0` if the input wasn't a valid DDNet URL,
  * @return `< 0` if the input is a valid DDNet URL but the host part was not a valid IPv4/IPv6 address
  *
- * @remark The network types of the scheme are set in `addr->type`, e.g. `NETTYPE_WEBSOCKET_IPV4`
- * for `ddnet-20+ws://` with an IPv4 address. They are also set when the host part is not an IPv4/IPv6
- * address, in which case both `NETTYPE_WEBSOCKET_IPV4` and `NETTYPE_WEBSOCKET_IPV6` are set for
- * websocket schemes, as the address family is only known after resolving the hostname.
+ * @remark The network types of the scheme are set in `addr->type`, e.g. `NETTYPE_WEBSOCKET`
+ * for `ddnet-20+ws://`. They are also set when the host part is not an IPv4/IPv6 address.
  * Use `net_addr_from_url_lookup` to resolve hostnames.
  */
 int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t host_buf_size);
@@ -195,36 +193,8 @@ int net_addr_from_str(NETADDR *addr, const char *string);
  * @param types The type of IP that should be returned.
  *
  * @return `0` on success.
- *
- * @remark The websocket types are ignored, as websockets are determined by the URL scheme
- * and not by the hostname. Use `net_addr_from_url_lookup` to resolve websocket URLs.
  */
 int net_host_lookup(const char *hostname, NETADDR *addr, int types);
-
-#if defined(CONF_PLATFORM_EMSCRIPTEN)
-/**
- * Selects whether websockets are opened as `wss` or `ws`.
- *
- * @ingroup Network-General
- *
- * @param secure Whether to use `wss`.
- *
- * @remark Emscripten tunnels all traffic through websockets, whose scheme is a
- * single global setting instead of a per-socket one, so this affects all
- * connections that are established afterwards.
- */
-void net_websocket_set_secure(bool secure);
-
-/**
- * Returns the default websocket scheme, which is determined by the protocol of the
- * page, see `other/emscripten/index.html`.
- *
- * @ingroup Network-General
- *
- * @return Whether `wss` is the default.
- */
-bool net_websocket_secure_default();
-#endif
 
 /**
  * Initializes network functionality.
@@ -269,8 +239,8 @@ void net_stats(NETSTATS *stats);
  *
  * @param sock Socket whose type should be determined.
  *
- * @return The socket type, a bitset of `NETTYPE_IPV4`, `NETTYPE_IPV6`, `NETTYPE_WEBSOCKET_IPV4`
- *         and `NETTYPE_WEBSOCKET_IPV6`, or `NETTYPE_INVALID` if the socket is invalid.
+ * @return The socket type, a bitset of `NETTYPE_IPV4` and `NETTYPE_IPV6`,
+ *         or `NETTYPE_INVALID` if the socket is invalid.
  */
 int net_socket_type(NETSOCKET sock);
 

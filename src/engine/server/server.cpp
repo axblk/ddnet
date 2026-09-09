@@ -40,7 +40,6 @@
 #include <engine/shared/protocol_ex.h>
 #include <engine/shared/rust_version.h>
 #include <engine/shared/snapshot.h>
-#include <engine/shared/websockets.h>
 #include <engine/storage.h>
 
 #include <generated/protocol.h>
@@ -3527,7 +3526,7 @@ int CServer::Run()
 		log_error("server", "The configured bindaddr '%s' cannot be resolved", g_Config.m_Bindaddr);
 		return -1;
 	}
-	BindAddr.type = Config()->m_SvIpv4Only ? (NETTYPE_IPV4 | NETTYPE_WEBSOCKET_IPV4) : NETTYPE_ALL;
+	BindAddr.type = Config()->m_SvIpv4Only ? NETTYPE_IPV4 : NETTYPE_ALL;
 
 	int Port = Config()->m_SvPort;
 	for(BindAddr.port = Port != 0 ? Port : 8303; !m_NetServer.Open(BindAddr, &m_ServerBan, Config()->m_SvMaxClients, Config()->m_SvMaxClientsPerIp); BindAddr.port++)
@@ -4559,13 +4558,6 @@ void CServer::ConReloadAnnouncement(IConsole::IResult *pResult, void *pUserData)
 	pThis->ReadAnnouncementsFile();
 }
 
-#if defined(CONF_WEBSOCKETS)
-void CServer::ConReloadWebsocketCert(IConsole::IResult *pResult, void *pUserData)
-{
-	websocket_reload_certs();
-}
-#endif
-
 void CServer::ConReloadMaplist(IConsole::IResult *pResult, void *pUserData)
 {
 	CServer *pThis = static_cast<CServer *>(pUserData);
@@ -4930,9 +4922,6 @@ void CServer::RegisterCommands()
 
 	Console()->Register("reload_announcement", "", CFGFLAG_SERVER, ConReloadAnnouncement, this, "Reload the announcements");
 	Console()->Register("reload_maplist", "", CFGFLAG_SERVER, ConReloadMaplist, this, "Reload the maplist");
-#if defined(CONF_WEBSOCKETS)
-	Console()->Register("reload_websocket_cert", "", CFGFLAG_SERVER, ConReloadWebsocketCert, this, "Reload the TLS certificate used for websocket connections");
-#endif
 	Console()->Register("reload_tls_cert", "", CFGFLAG_SERVER, ConReloadTlsCert, this, "Read sv_tls_cert and sv_tls_key again for new QUIC, WebTransport and wss connections, keeping the certificate on errors");
 
 	RustVersionRegister(*Console());

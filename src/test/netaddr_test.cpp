@@ -52,12 +52,12 @@ TEST(NetAddr, FromUrlStringValid)
 	EXPECT_STREQ(aBuf2, "[123:4567:89ab:cdef:1:2:3:4]");
 
 	EXPECT_EQ(net_addr_from_url(&Addr, "ddnet-20+ws://127.0.0.1:8303", nullptr, 0), 0);
-	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET_IPV4);
+	EXPECT_EQ(Addr.type, NETTYPE_IPV4 | NETTYPE_WEBSOCKET);
 	net_addr_str(&Addr, aBuf1, sizeof(aBuf1), true);
 	EXPECT_STREQ(aBuf1, "127.0.0.1:8303");
 
 	EXPECT_EQ(net_addr_from_url(&Addr, "ddnet-20+wss://[0123:4567:89ab:cdef:1:2:3:4]:5678", nullptr, 0), 0);
-	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS);
+	EXPECT_EQ(Addr.type, NETTYPE_IPV6 | NETTYPE_WEBSOCKET | NETTYPE_WEBSOCKET_TLS);
 	net_addr_str(&Addr, aBuf1, sizeof(aBuf1), true);
 	EXPECT_STREQ(aBuf1, "[123:4567:89ab:cdef:1:2:3:4]:5678");
 
@@ -66,13 +66,12 @@ TEST(NetAddr, FromUrlStringValid)
 	EXPECT_STREQ(aHost, "ger10.ddnet.org:5678");
 
 	// The types of the scheme are also reported when the host is not an IP address.
-	// The address family of websocket addresses is only known after resolving the host.
 	EXPECT_EQ(net_addr_from_url(&Addr, "tw-0.7+udp://ger10.ddnet.org:5678", aHost, sizeof(aHost)), -1);
 	EXPECT_EQ(Addr.type, NETTYPE_TW7);
 	EXPECT_EQ(net_addr_from_url(&Addr, "ddnet-20+ws://ger10.ddnet.org:5678", aHost, sizeof(aHost)), -1);
-	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6);
+	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET);
 	EXPECT_EQ(net_addr_from_url(&Addr, "ddnet-20+wss://ger10.ddnet.org:5678", aHost, sizeof(aHost)), -1);
-	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS);
+	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET | NETTYPE_WEBSOCKET_TLS);
 }
 
 TEST(NetAddr, FromUrlLookup)
@@ -87,10 +86,10 @@ TEST(NetAddr, FromUrlLookup)
 	EXPECT_EQ(Addr.type, NETTYPE_IPV4 | NETTYPE_TW7);
 
 	EXPECT_TRUE(net_addr_from_url_lookup(&Addr, "ddnet-20+ws://127.0.0.1:8303", NETTYPE_ALL));
-	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET_IPV4);
+	EXPECT_EQ(Addr.type, NETTYPE_IPV4 | NETTYPE_WEBSOCKET);
 
 	EXPECT_TRUE(net_addr_from_url_lookup(&Addr, "ddnet-20+wss://[::1]:8303", NETTYPE_ALL));
-	EXPECT_EQ(Addr.type, NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS);
+	EXPECT_EQ(Addr.type, NETTYPE_IPV6 | NETTYPE_WEBSOCKET | NETTYPE_WEBSOCKET_TLS);
 }
 
 TEST(NetAddr, FromUrlLookupInvalid)
@@ -159,6 +158,19 @@ TEST(NetAddr, FromUrlStringWebTransport)
 	EXPECT_EQ(net_addr_from_url(&Addr, "ddnet+wt://127.0.0.1:8303#0123456789abcdef", nullptr, 0), 0);
 	EXPECT_TRUE(Addr.type & NETTYPE_QUIC);
 	EXPECT_TRUE(Addr.type & NETTYPE_WEBTRANSPORT);
+	EXPECT_EQ(Addr.port, 8303);
+}
+
+TEST(NetAddr, FromUrlStringWebSocket)
+{
+	NETADDR Addr;
+	EXPECT_EQ(net_addr_from_url(&Addr, "ddnet-20+ws://127.0.0.1:8303", nullptr, 0), 0);
+	EXPECT_TRUE(Addr.type & NETTYPE_WEBSOCKET);
+	EXPECT_FALSE(Addr.type & NETTYPE_WEBSOCKET_TLS);
+	EXPECT_FALSE(Addr.type & NETTYPE_QUIC);
+	EXPECT_EQ(net_addr_from_url(&Addr, "ddnet-20+wss://[::1]:8303#0123456789abcdef", nullptr, 0), 0);
+	EXPECT_TRUE(Addr.type & NETTYPE_WEBSOCKET);
+	EXPECT_TRUE(Addr.type & NETTYPE_WEBSOCKET_TLS);
 	EXPECT_EQ(Addr.port, 8303);
 }
 

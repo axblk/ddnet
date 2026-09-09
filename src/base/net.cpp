@@ -339,6 +339,8 @@ int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t 
 		int types;
 	} SCHEMES[] = {
 		{"tw-0.6+udp://", 0},
+		// A datagram of no protocol, as STUN sends them.
+		{"udp://", 0},
 		{"tw-0.7+udp://", NETTYPE_TW7},
 		{"ddnet+quic://", NETTYPE_QUIC},
 		{"ddnet+wt://", NETTYPE_QUIC | NETTYPE_WEBTRANSPORT},

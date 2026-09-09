@@ -23,7 +23,7 @@ public:
 	void ParseLine(std::string &Line, const char *pReadLine, EShaderType Type) const;
 
 private:
-	void ParseLineGLES(std::string &Line, const char *pReadLine) const;
+	void ParseLineGLES(std::string &Line, const char *pReadLine, EShaderType Type) const;
 
 	class CDefine
 	{

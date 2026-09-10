@@ -344,6 +344,8 @@ int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t 
 		{"tw-0.7+udp://", NETTYPE_TW7},
 		{"ddnet+quic://", NETTYPE_QUIC},
 		{"ddnet+wt://", NETTYPE_QUIC | NETTYPE_WEBTRANSPORT},
+		{"tw-0.7+quic://", NETTYPE_TW7 | NETTYPE_QUIC},
+		{"tw-0.7+wt://", NETTYPE_TW7 | NETTYPE_QUIC | NETTYPE_WEBTRANSPORT},
 		{"ddnet-20+ws://", NETTYPE_WEBSOCKET},
 		{"ddnet-20+wss://", NETTYPE_WEBSOCKET | NETTYPE_WEBSOCKET_TLS},
 	};
@@ -429,25 +431,26 @@ bool net_addr_from_url_lookup(NETADDR *addr, const char *string, int types)
 void net_addr_url_str(const NETADDR *addr, char *string, int max_length, bool add_port)
 {
 	const char *scheme = "";
-	if(addr->type & NETTYPE_TW7)
-	{
-		scheme = "tw-0.7+udp://";
-	}
-	else if(addr->type & NETTYPE_WEBTRANSPORT)
-	{
-		scheme = "ddnet+wt://";
-	}
-	else if(addr->type & NETTYPE_QUIC)
-	{
-		scheme = "ddnet+quic://";
-	}
-	else if(addr->type & NETTYPE_WEBSOCKET_TLS)
+	const bool sixup = (addr->type & NETTYPE_TW7) != 0;
+	if(addr->type & NETTYPE_WEBSOCKET_TLS)
 	{
 		scheme = "ddnet-20+wss://";
 	}
 	else if(addr->type & NETTYPE_WEBSOCKET)
 	{
 		scheme = "ddnet-20+ws://";
+	}
+	else if(addr->type & NETTYPE_WEBTRANSPORT)
+	{
+		scheme = sixup ? "tw-0.7+wt://" : "ddnet+wt://";
+	}
+	else if(addr->type & NETTYPE_QUIC)
+	{
+		scheme = sixup ? "tw-0.7+quic://" : "ddnet+quic://";
+	}
+	else if(sixup)
+	{
+		scheme = "tw-0.7+udp://";
 	}
 
 	char addr_str[NETADDR_MAXSTRSIZE];

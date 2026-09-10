@@ -2031,13 +2031,9 @@ impl Connection {
         if self.inner.is_draining() || self.inner.local_error().is_some() {
             // A client that closes the connection without a DISCONNECT, as
             // the C++ QUIC transport does to go over to a new one, comes
-            // back with its token: the peer is kept as for a lost one,
-            // unless the client said it left.
-            let left = match self.inner.peer_error() {
-                Some(err) => err.reason == b"application disconnect",
-                None => true,
-            };
-            if !self.client && self.resume_issued && self.state == Online && self.inner.local_error().is_none() && !left {
+            // back with its token: the peer is kept as for a lost one.
+            // One that leaves says so with a DISCONNECT first.
+            if !self.client && self.resume_issued && self.state == Online && self.inner.local_error().is_none() && self.inner.peer_error().is_some() {
                 info!("{} closed, keeping it for a resume", self.peer_addr);
                 self.state = Detached;
                 self.resume_deadline = Some(now + RESUME_GRACE);
@@ -2309,13 +2305,7 @@ impl Connection {
         packet_buf: &mut [u8; 65536],
         reason: Option<&str>,
     ) -> Result<()> {
-        // A client that leaves without a reason says so in the words of the
-        // C++ QUIC transport, whose server takes anything else for a lost
-        // connection and keeps the slot for a resume.
-        let reason = match reason.unwrap_or("") {
-            "" if self.client => "application disconnect".to_owned(),
-            reason => disconnect_reason(reason),
-        };
+        let reason = disconnect_reason(reason.unwrap_or(""));
         // An online peer hears why as a DISCONNECT frame at the end of the
         // control stream and closes the connection itself, as the C++ QUIC
         // transport does; if it does not, the connection is closed after a

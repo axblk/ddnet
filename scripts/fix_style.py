@@ -16,7 +16,9 @@ def recursive_file_list(path):
 	return result
 
 
-IGNORE_FILEPATHS = []
+IGNORE_FILEPATHS = [
+	"src/net/net.h",
+]
 IGNORE_FILENAMES = ["CMakeCCompilerId.c", "CMakeCXXCompilerId.cpp"]
 IGNORE_DIRS = [
 	"src/game/generated",

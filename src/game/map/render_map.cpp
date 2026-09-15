@@ -365,60 +365,6 @@ void CRenderMap::RenderEvalEnvelope(const IEnvelopePointAccess *pPoints, std::ch
 	}
 }
 
-void CRenderMap::ForceRenderQuads(const CQuad *pQuads, int NumQuads, const IEnvelopeEval *pEnvEval, float Alpha)
-{
-	Graphics()->TrianglesBegin();
-	float Conv = 1 / 255.0f;
-	for(int i = 0; i < NumQuads; i++)
-	{
-		const CQuad *pQuad = &pQuads[i];
-
-		ColorRGBA Color = ColorRGBA(1.0f, 1.0f, 1.0f, 1.0f);
-		pEnvEval->EnvelopeEval(pQuad->m_ColorEnvOffset, pQuad->m_ColorEnv, Color, 4);
-
-		if(Color.a <= 0.0f)
-			continue;
-
-		Graphics()->QuadsSetSubsetFree(
-			fx2f(pQuad->m_aTexcoords[0].x), fx2f(pQuad->m_aTexcoords[0].y),
-			fx2f(pQuad->m_aTexcoords[1].x), fx2f(pQuad->m_aTexcoords[1].y),
-			fx2f(pQuad->m_aTexcoords[2].x), fx2f(pQuad->m_aTexcoords[2].y),
-			fx2f(pQuad->m_aTexcoords[3].x), fx2f(pQuad->m_aTexcoords[3].y));
-
-		ColorRGBA Position = ColorRGBA(0.0f, 0.0f, 0.0f, 0.0f);
-		pEnvEval->EnvelopeEval(pQuad->m_PosEnvOffset, pQuad->m_PosEnv, Position, 3);
-		const vec2 Offset = vec2(Position.r, Position.g);
-		const float Rotation = Position.b / 180.0f * pi;
-
-		Graphics()->SetColor4(
-			ColorRGBA(pQuad->m_aColors[0].r, pQuad->m_aColors[0].g, pQuad->m_aColors[0].b, pQuad->m_aColors[0].a * Alpha).Multiply(Color).Multiply(Conv),
-			ColorRGBA(pQuad->m_aColors[1].r, pQuad->m_aColors[1].g, pQuad->m_aColors[1].b, pQuad->m_aColors[1].a * Alpha).Multiply(Color).Multiply(Conv),
-			ColorRGBA(pQuad->m_aColors[3].r, pQuad->m_aColors[3].g, pQuad->m_aColors[3].b, pQuad->m_aColors[3].a * Alpha).Multiply(Color).Multiply(Conv),
-			ColorRGBA(pQuad->m_aColors[2].r, pQuad->m_aColors[2].g, pQuad->m_aColors[2].b, pQuad->m_aColors[2].a * Alpha).Multiply(Color).Multiply(Conv));
-
-		const CPoint *pPoints;
-		CPoint aRotated[4];
-		if(Rotation == 0.0f)
-		{
-			pPoints = pQuad->m_aPoints;
-		}
-		else
-		{
-			std::copy_n(pQuad->m_aPoints, std::size(aRotated), aRotated);
-			RotatePoints(pQuad->m_aPoints[4], aRotated, std::size(aRotated), Rotation);
-			pPoints = aRotated;
-		}
-
-		IGraphics::CFreeformItem Freeform(
-			fx2f(pPoints[0].x) + Offset.x, fx2f(pPoints[0].y) + Offset.y,
-			fx2f(pPoints[1].x) + Offset.x, fx2f(pPoints[1].y) + Offset.y,
-			fx2f(pPoints[2].x) + Offset.x, fx2f(pPoints[2].y) + Offset.y,
-			fx2f(pPoints[3].x) + Offset.x, fx2f(pPoints[3].y) + Offset.y);
-		Graphics()->QuadsDrawFreeform(&Freeform, 1);
-	}
-	Graphics()->TrianglesEnd();
-}
-
 void CRenderMap::RenderTile(int x, int y, unsigned char Index, float Scale, ColorRGBA Color)
 {
 	Graphics()->QuadsTex3DBegin();

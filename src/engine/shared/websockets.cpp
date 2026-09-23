@@ -60,6 +60,8 @@ static constexpr int WEBSOCKET_MAX_ACCEPTS_PER_SECOND = 50;
 static constexpr int WEBSOCKET_MAX_ACCEPTS_PER_SECOND_PER_IP = 10;
 // Peers tracked for the per peer limit, the one idle the longest is replaced.
 static constexpr int WEBSOCKET_ACCEPT_TRACKED_IPS = 256;
+// Leave room in the caller's fd_set for the UDP sockets and other descriptors.
+static constexpr int WEBSOCKET_MAX_CONNECTIONS = FD_SETSIZE > 16 ? FD_SETSIZE - 16 : 1;
 #if defined(LWS_WITH_PEER_LIMITS)
 // Bounds concurrent connections per peer. Only available when lws was built with
 // peer limits, so the accept rate limits above cannot rely on it.
@@ -95,7 +97,6 @@ struct context_data
 
 // Client has main, dummy and contact connections with IPv4 and IPv6
 static context_data contexts[3 * 2];
-static std::map<lws_context *, context_data *> contexts_map;
 
 static lws_context *websocket_context(int socket)
 {
@@ -178,7 +179,11 @@ static int websocket_protocol_callback(lws *wsi, enum lws_callback_reasons reaso
 {
 	per_session_data *pss = (per_session_data *)user;
 	lws_context *context = lws_get_context(wsi);
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
+	if(ctx_data == nullptr)
+	{
+		return 0;
+	}
 	switch(reason)
 	{
 	case LWS_CALLBACK_FILTER_NETWORK_CONNECTION:
@@ -194,13 +199,46 @@ static int websocket_protocol_callback(lws *wsi, enum lws_callback_reasons reaso
 		{
 			return 1;
 		}
-		return count_accept(&ctx_data->accepts_total, WEBSOCKET_MAX_ACCEPTS_PER_SECOND, now) ? 0 : 1;
+		if(!count_accept(&ctx_data->accepts_total, WEBSOCKET_MAX_ACCEPTS_PER_SECOND, now))
+		{
+			return 1;
+		}
+		if(
+#if !defined(CONF_FAMILY_WINDOWS)
+			filter_args->accept_fd >= FD_SETSIZE ||
+#endif
+			ctx_data->adopted_wsis.size() >= WEBSOCKET_MAX_CONNECTIONS)
+		{
+			return 1;
+		}
+		return 0;
+	}
+
+	case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION:
+	{
+		if(g_Config.m_SvWebsocketOrigin[0] == '\0')
+			return 0;
+		char aOrigin[256];
+		if(lws_hdr_copy(wsi, aOrigin, sizeof(aOrigin), WSI_TOKEN_ORIGIN) < 0 || str_comp(aOrigin, g_Config.m_SvWebsocketOrigin) != 0)
+		{
+			log_debug("websockets", "Rejected websocket connection with disallowed Origin");
+			return 1;
+		}
+		return 0;
 	}
 
 	case LWS_CALLBACK_SERVER_NEW_CLIENT_INSTANTIATED:
 		// Fires once the accepted connection has its socket attached. From here on
 		// every death of the wsi goes through LWS_CALLBACK_WSI_DESTROY, which is
 		// not guaranteed for wsis that failed adoption before this point.
+		if(lws_get_socket_fd(wsi) < 0 ||
+#if !defined(CONF_FAMILY_WINDOWS)
+			lws_get_socket_fd(wsi) >= FD_SETSIZE ||
+#endif
+			ctx_data->adopted_wsis.size() >= WEBSOCKET_MAX_CONNECTIONS)
+		{
+			return 1;
+		}
 		ctx_data->adopted_wsis.insert(wsi);
 		return 0;
 
@@ -249,12 +287,10 @@ static int websocket_protocol_callback(lws *wsi, enum lws_callback_reasons reaso
 		[[fallthrough]];
 	case LWS_CALLBACK_CLOSED:
 	{
-		if(pss == nullptr || pss->addr.type == NETTYPE_INVALID)
-		{
-			// Never registered in port_map, e.g. a refused ws-over-h2 stream or a
-			// failed handshake, so there is no connection to report as closed.
+		// A rejected HTTP/WebSocket handshake can be closed before ESTABLISHED
+		// initialized the per-session address and buffers.
+		if(pss == nullptr || pss->wsi != wsi || pss->addr.type == NETTYPE_INVALID)
 			return 0;
-		}
 		char addr_str[NETADDR_MAXSTRSIZE];
 		net_addr_str(&pss->addr, addr_str, sizeof(addr_str), true);
 		log_trace("websockets", "Connection closed with '%s'", addr_str);
@@ -382,13 +418,12 @@ void websocket_reload_certs()
 			log_warn("websockets", "Cannot reload certificate from a different path than '%s', restart the server instead", ctx_data.ssl_cert_path);
 			continue;
 		}
-		log_info("websockets", "Reloading certificate '%s'", ctx_data.ssl_cert_path);
-		// lws reports a certificate that fails to load only in its own log and keeps
-		// serving the old one.
 		if(lws_tls_cert_updated(ctx_data.context, ctx_data.ssl_cert_path, ctx_data.ssl_key_path, nullptr, 0, nullptr, 0) != 0)
 		{
 			log_error("websockets", "Failed to reload certificate '%s'", ctx_data.ssl_cert_path);
+			continue;
 		}
+		log_info("websockets", "Reloaded certificate '%s'", ctx_data.ssl_cert_path);
 	}
 #else
 	log_error("websockets", "Cannot reload certificate: libwebsockets was built without TLS support");
@@ -414,6 +449,10 @@ int websocket_create(const NETADDR *bindaddr)
 	}
 
 	context_data *ctx_data = &contexts[first_free];
+	ctx_data->port_map.clear();
+	ctx_data->adopted_wsis.clear();
+	mem_zero(&ctx_data->accepts_total, sizeof(ctx_data->accepts_total));
+	mem_zero(ctx_data->accepts_per_ip, sizeof(ctx_data->accepts_per_ip));
 	mem_zero(&ctx_data->creation_info, sizeof(ctx_data->creation_info));
 	ctx_data->creation_info.options = LWS_SERVER_OPTION_FAIL_UPON_UNABLE_TO_BIND;
 	if(bindaddr->type == NETTYPE_WEBSOCKET_IPV6)
@@ -470,7 +509,6 @@ int websocket_create(const NETADDR *bindaddr)
 	{
 		return -1;
 	}
-	contexts_map[ctx_data->context] = ctx_data;
 	ctx_data->recv_buffer.Init();
 	return first_free;
 }
@@ -479,7 +517,6 @@ void websocket_destroy(int socket)
 {
 	lws_context *context = websocket_context(socket);
 	lws_context_destroy(context);
-	contexts_map.erase(context);
 	contexts[socket].context = nullptr;
 }
 
@@ -492,7 +529,7 @@ int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *add
 		return service_result;
 	}
 
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
 	websocket_chunk *chunk = ctx_data->recv_buffer.First();
 	if(chunk == nullptr)
 	{
@@ -519,7 +556,7 @@ int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *add
 int websocket_send(int socket, const unsigned char *data, size_t size, const NETADDR *addr)
 {
 	lws_context *context = websocket_context(socket);
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
 	per_session_data *pss = ctx_data->port_map[*addr];
 	if(pss == nullptr)
 	{
@@ -561,12 +598,16 @@ int websocket_fd_set(int socket, fd_set *set)
 	lws_context *context = websocket_context(socket);
 	lws_service(context, -1);
 
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
 	int max = 0;
 	for(lws *wsi : ctx_data->adopted_wsis)
 	{
 		const int fd = lws_get_socket_fd(wsi);
-		if(fd < 0)
+		if(fd < 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			|| fd >= FD_SETSIZE
+#endif
+		)
 		{
 			continue;
 		}
@@ -579,7 +620,15 @@ int websocket_fd_set(int socket, fd_set *set)
 		{
 			continue;
 		}
-		int fd = lws_get_socket_fd(pss->wsi);
+		const int fd = lws_get_socket_fd(pss->wsi);
+		if(fd < 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			|| fd >= FD_SETSIZE
+#endif
+		)
+		{
+			continue;
+		}
 		max = std::max(fd, max);
 		FD_SET(fd, set);
 	}
@@ -591,7 +640,7 @@ int websocket_fd_get(int socket, fd_set *set)
 	lws_context *context = websocket_context(socket);
 	lws_service(context, -1);
 
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
 	if(ctx_data->recv_buffer.First() != nullptr)
 	{
 		// Packets already consumed by lws_service are no longer readable on the
@@ -601,7 +650,11 @@ int websocket_fd_get(int socket, fd_set *set)
 	for(lws *wsi : ctx_data->adopted_wsis)
 	{
 		const int fd = lws_get_socket_fd(wsi);
-		if(fd >= 0 && FD_ISSET(fd, set))
+		if(fd >= 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			&& fd < FD_SETSIZE
+#endif
+			&& FD_ISSET(fd, set))
 		{
 			return 1;
 		}
@@ -612,7 +665,12 @@ int websocket_fd_get(int socket, fd_set *set)
 		{
 			continue;
 		}
-		if(FD_ISSET(lws_get_socket_fd(pss->wsi), set))
+		const int fd = lws_get_socket_fd(pss->wsi);
+		if(fd >= 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			&& fd < FD_SETSIZE
+#endif
+			&& FD_ISSET(fd, set))
 		{
 			return 1;
 		}

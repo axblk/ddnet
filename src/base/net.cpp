@@ -379,6 +379,11 @@ int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t 
 	} SCHEMES[] = {
 		{"tw-0.6+udp://", 0},
 		{"tw-0.7+udp://", NETTYPE_TW7},
+		// The identity fragment is consumed by the client before connecting.
+		{"ddnet+quic://", 0},
+		{"tw-0.7+quic://", NETTYPE_TW7},
+		{"ddnet+wt://", 0},
+		{"tw-0.7+wt://", NETTYPE_TW7},
 		{"ddnet-20+ws://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6},
 		{"ddnet-20+wss://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS},
 	};
@@ -407,8 +412,11 @@ int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t 
 		{
 			if(start != 0)
 			{
-				// Two at signs.
-				return true;
+				// The scheme matched, so this is a malformed URL. Reporting
+				// "no URL" would make the caller retry it as a host name.
+				if(host_buf)
+					host_buf[0] = '\0';
+				return -1;
 			}
 			start = i + 1;
 		}
@@ -437,7 +445,15 @@ bool net_addr_from_url_lookup(NETADDR *addr, const char *string, int types)
 	char host[128];
 	const int url_failure = net_addr_from_url(addr, string, host, sizeof(host));
 	if(url_failure == 0)
-		return true;
+	{
+		int AddressFamily = addr->type & (NETTYPE_IPV4 | NETTYPE_IPV6);
+		AddressFamily |= (addr->type & NETTYPE_WEBSOCKET_IPV4) != 0 ? NETTYPE_IPV4 : 0;
+		AddressFamily |= (addr->type & NETTYPE_WEBSOCKET_IPV6) != 0 ? NETTYPE_IPV6 : 0;
+		int RequestedFamilies = types & (NETTYPE_IPV4 | NETTYPE_IPV6);
+		RequestedFamilies |= (types & NETTYPE_WEBSOCKET_IPV4) != 0 ? NETTYPE_IPV4 : 0;
+		RequestedFamilies |= (types & NETTYPE_WEBSOCKET_IPV6) != 0 ? NETTYPE_IPV6 : 0;
+		return (AddressFamily & RequestedFamilies) != 0;
+	}
 
 	int url_types = 0;
 	if(url_failure > 0)
@@ -451,10 +467,15 @@ bool net_addr_from_url_lookup(NETADDR *addr, const char *string, int types)
 	}
 	else
 	{
+		if(host[0] == '\0')
+			return false;
 		url_types = addr->type;
 	}
 
-	if(net_host_lookup(host, addr, types) != 0)
+	int LookupTypes = types;
+	LookupTypes |= (types & NETTYPE_WEBSOCKET_IPV4) != 0 ? NETTYPE_IPV4 : 0;
+	LookupTypes |= (types & NETTYPE_WEBSOCKET_IPV6) != 0 ? NETTYPE_IPV6 : 0;
+	if(net_host_lookup(host, addr, LookupTypes) != 0)
 		return false;
 
 	net_addr_apply_url_types(addr, url_types);
@@ -601,7 +622,18 @@ static int priv_net_extract(const char *hostname, char *host, int max_host, int 
 
 		i++;
 		if(hostname[i] == ':')
-			*port = str_toint(hostname + i + 1);
+		{
+			const char *pPort = hostname + i + 1;
+			if(!str_isallnum(pPort))
+				return -1;
+			const char *pEnd = pPort;
+			unsigned short ParsedPort;
+			if(parse_uint(&ParsedPort, &pEnd) != 0 || *pEnd != '\0')
+				return -1;
+			*port = ParsedPort;
+		}
+		else if(hostname[i] != '\0')
+			return -1;
 	}
 	else
 	{
@@ -612,7 +644,18 @@ static int priv_net_extract(const char *hostname, char *host, int max_host, int 
 		host[i] = 0;
 
 		if(hostname[i] == ':')
-			*port = str_toint(hostname + i + 1);
+		{
+			const char *pPort = hostname + i + 1;
+			if(!str_isallnum(pPort))
+				return -1;
+			const char *pEnd = pPort;
+			unsigned short ParsedPort;
+			if(parse_uint(&ParsedPort, &pEnd) != 0 || *pEnd != '\0')
+				return -1;
+			*port = ParsedPort;
+		}
+		else if(hostname[i] != '\0')
+			return -1;
 	}
 
 	return 0;
@@ -723,6 +766,11 @@ void net_websocket_set_secure(bool secure)
 bool net_websocket_secure_default()
 {
 	return websocket_secure_default;
+}
+
+void net_websocket_reset_secure()
+{
+	net_websocket_set_secure(websocket_secure_default);
 }
 #endif
 

@@ -36,6 +36,7 @@ private:
 
 void CFavorites::OnConfigSave(IConfigManager *pConfigManager)
 {
+	char aBuffer[128];
 	for(const auto &Entry : m_vEntries)
 	{
 		if(Entry.m_NumAddrs > 1)
@@ -45,7 +46,6 @@ void CFavorites::OnConfigSave(IConfigManager *pConfigManager)
 		for(int i = 0; i < Entry.m_NumAddrs; i++)
 		{
 			char aAddr[NETADDR_URL_MAXSTRSIZE];
-			char aBuffer[128];
 			net_addr_url_str(&Entry.m_aAddrs[i], aAddr, sizeof(aAddr), true);
 
 			if(!Entry.m_AllowPing)

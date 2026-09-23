@@ -216,14 +216,19 @@ int net_host_lookup(const char *hostname, NETADDR *addr, int types);
 void net_websocket_set_secure(bool secure);
 
 /**
- * Returns the default websocket scheme, which is determined by the protocol of the
- * page, see `other/emscripten/index.html`.
+ * Returns whether websockets use `wss` by default.
  *
  * @ingroup Network-General
- *
- * @return Whether `wss` is the default.
  */
 bool net_websocket_secure_default();
+
+/**
+ * Resets the websocket scheme to the default, which is determined by the protocol
+ * of the page, see `other/emscripten/index.html`.
+ *
+ * @ingroup Network-General
+ */
+void net_websocket_reset_secure();
 #endif
 
 /**

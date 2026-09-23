@@ -2,6 +2,7 @@
 /* If you are missing that file, acquire a complete release at teeworlds.com.                */
 #include "serverbrowser.h"
 
+#include "connect_target.h"
 #include "serverbrowser_http.h"
 #include "serverbrowser_ping_cache.h"
 
@@ -450,9 +451,12 @@ void CServerBrowser::Filter()
 	}
 
 	// filter the servers
+	const CConnectPlatform Platform = CConnectPlatform::ThisClient();
 	for(int ServerIndex = 0; ServerIndex < (int)m_vpServerlist.size(); ServerIndex++)
 	{
 		CServerInfo &Info = m_vpServerlist[ServerIndex]->m_Info;
+		if(CServerEndpoints(Info, Platform).m_NumEndpoints == 0)
+			continue;
 		bool Filtered = false;
 
 		if(g_Config.m_BrFilterEmpty && Info.m_NumFilteredPlayers == 0)
@@ -727,7 +731,7 @@ void CServerBrowser::QueueRequest(CServerEntry *pEntry)
 	m_NumRequests++;
 }
 
-static void ServerBrowserFormatAddresses(char *pBuffer, int BufferSize, NETADDR *pAddrs, int NumAddrs)
+static void ServerBrowserFormatAddresses(char *pBuffer, int BufferSize, const NETADDR *pAddrs, int NumAddrs)
 {
 	pBuffer[0] = '\0';
 	for(int i = 0; i < NumAddrs; i++)
@@ -742,12 +746,33 @@ static void ServerBrowserFormatAddresses(char *pBuffer, int BufferSize, NETADDR 
 	}
 }
 
+// A server is shown and shared with the legacy addresses this client connects
+// to, and with the addresses it is listed with where there are none.
+static void ServerBrowserFormatAddresses(CServerInfo *pInfo)
+{
+	const CServerEndpoints Endpoints(*pInfo, CConnectPlatform::ThisClient());
+	NETADDR aAddrs[MAX_SERVER_ADDRESSES];
+	int NumAddrs = 0;
+	for(int i = 0; i < Endpoints.m_NumEndpoints && NumAddrs < (int)std::size(aAddrs); i++)
+	{
+		if(Endpoints.m_aEndpoints[i].m_Protocol == EConnectProtocol::LEGACY || Endpoints.m_aEndpoints[i].m_Protocol == EConnectProtocol::WEBSOCKET)
+			aAddrs[NumAddrs++] = Endpoints.m_aEndpoints[i].m_Address;
+	}
+	if(NumAddrs > 0)
+		ServerBrowserFormatAddresses(pInfo->m_aAddress, sizeof(pInfo->m_aAddress), aAddrs, NumAddrs);
+	else
+		ServerBrowserFormatAddresses(pInfo->m_aAddress, sizeof(pInfo->m_aAddress), pInfo->m_aAddresses, pInfo->m_NumAddresses);
+}
+
 void CServerBrowser::SetInfo(CServerEntry *pEntry, const CServerInfo &Info) const
 {
 	const TRISTATE Favorite = pEntry->m_Info.m_Favorite;
 	const TRISTATE FavoriteAllowPing = pEntry->m_Info.m_FavoriteAllowPing;
 	const int ServerIndex = pEntry->m_Info.m_ServerIndex;
 	const int NumAddresses = pEntry->m_Info.m_NumAddresses;
+	const bool ModernOnly = pEntry->m_Info.m_ModernOnly;
+	const auto Quic = pEntry->m_Info.m_Quic;
+	const auto WebTransport = pEntry->m_Info.m_WebTransport;
 	NETADDR aAddresses[MAX_SERVER_ADDRESSES];
 	mem_copy(aAddresses, pEntry->m_Info.m_aAddresses, sizeof(aAddresses));
 	char aCommunityId[CServerInfo::MAX_COMMUNITY_ID_LENGTH];
@@ -758,12 +783,17 @@ void CServerBrowser::SetInfo(CServerEntry *pEntry, const CServerInfo &Info) cons
 	str_copy(aCommunityType, pEntry->m_Info.m_aCommunityType);
 
 	pEntry->m_Info = Info;
+	// The modern transports come from the master server or from a LAN answer,
+	// the callers that have them set them after this.
+	pEntry->m_Info.m_Quic = Quic;
+	pEntry->m_Info.m_WebTransport = WebTransport;
 	pEntry->m_Info.m_Favorite = Favorite;
 	pEntry->m_Info.m_FavoriteAllowPing = FavoriteAllowPing;
 	pEntry->m_Info.m_ServerIndex = ServerIndex;
 	mem_copy(pEntry->m_Info.m_aAddresses, aAddresses, sizeof(pEntry->m_Info.m_aAddresses));
 	pEntry->m_Info.m_NumAddresses = NumAddresses;
-	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses);
+	pEntry->m_Info.m_ModernOnly = ModernOnly;
+	ServerBrowserFormatAddresses(&pEntry->m_Info);
 	str_copy(pEntry->m_Info.m_aCommunityId, aCommunityId);
 	str_copy(pEntry->m_Info.m_aCommunityCountry, aCommunityCountry);
 	str_copy(pEntry->m_Info.m_aCommunityType, aCommunityType);
@@ -877,7 +907,7 @@ CServerBrowser::CServerEntry *CServerBrowser::Add(const NETADDR *pAddrs, int Num
 
 	pEntry->m_Info.m_Latency = 999;
 	pEntry->m_Info.m_HasRank = CServerInfo::RANK_UNAVAILABLE;
-	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses);
+	ServerBrowserFormatAddresses(&pEntry->m_Info);
 	UpdateServerCommunity(&pEntry->m_Info);
 	str_copy(pEntry->m_Info.m_aName, pEntry->m_Info.m_aAddress);
 
@@ -915,7 +945,7 @@ CServerBrowser::CServerEntry *CServerBrowser::ReplaceEntry(CServerEntry *pEntry,
 
 	pEntry->m_Info.m_Latency = 999;
 	pEntry->m_Info.m_HasRank = CServerInfo::RANK_UNAVAILABLE;
-	ServerBrowserFormatAddresses(pEntry->m_Info.m_aAddress, sizeof(pEntry->m_Info.m_aAddress), pEntry->m_Info.m_aAddresses, pEntry->m_Info.m_NumAddresses);
+	ServerBrowserFormatAddresses(&pEntry->m_Info);
 	UpdateServerCommunity(&pEntry->m_Info);
 	str_copy(pEntry->m_Info.m_aName, pEntry->m_Info.m_aAddress);
 
@@ -997,6 +1027,10 @@ void CServerBrowser::OnServerInfoUpdate(const NETADDR &Addr, int Token, const CS
 
 	if(m_ServerlistType == IServerBrowser::TYPE_LAN)
 	{
+		// There is no master server on a LAN, so the answer is the only place the
+		// modern transports are announced.
+		pEntry->m_Info.m_Quic = pInfo->m_Quic;
+		pEntry->m_Info.m_WebTransport = pInfo->m_WebTransport;
 		SetInfo(pEntry, *pInfo);
 		pEntry->m_Info.m_Latency = std::min(static_cast<int>((time_get() - m_BroadcastTime) * 1000 / time_freq()), 999);
 	}
@@ -1222,6 +1256,7 @@ void CServerBrowser::UpdateFromHttp()
 		};
 	}
 
+	const CConnectPlatform Platform = CConnectPlatform::ThisClient();
 	for(int i = 0; i < NumServers; i++)
 	{
 		const CServerInfo &Info = m_pHttp->Server(i);
@@ -1229,9 +1264,29 @@ void CServerBrowser::UpdateFromHttp()
 		{
 			continue;
 		}
-		CServerEntry *pEntry = Add(Info.m_aAddresses, Info.m_NumAddresses);
+		// Only what this client can connect to is listed.
+		const CServerEndpoints Endpoints(Info, Platform);
+		if(Endpoints.m_NumEndpoints == 0)
+		{
+			continue;
+		}
+		// A server that is only reachable over a modern transport is known by
+		// the addresses this client can dial it at.
+		const CModernTransportInfo *pModern = Endpoints.m_pModern;
+		const bool ModernOnly = Info.m_NumAddresses == 0;
+		CServerEntry *pEntry = ModernOnly ? Add(pModern->m_aAddresses, pModern->m_NumAddresses) : Add(Info.m_aAddresses, Info.m_NumAddresses);
+		pEntry->m_Info.m_ModernOnly = ModernOnly;
+		pEntry->m_Info.m_Quic = Info.m_Quic;
+		pEntry->m_Info.m_WebTransport = Info.m_WebTransport;
 		SetInfo(pEntry, Info);
 		UpdateServerLatency(&pEntry->m_Info, OwnLocation);
+		for(int j = 0; pModern != nullptr && j < pModern->m_NumAddresses; j++)
+		{
+			NETADDR Address = pModern->m_aAddresses[j];
+			m_ByAddr[Address] = pEntry->m_Info.m_ServerIndex;
+			Address.type &= ~NETTYPE_TW7;
+			m_ByAddr[Address] = pEntry->m_Info.m_ServerIndex;
+		}
 		pEntry->m_RequestIgnoreInfo = true;
 	}
 
@@ -1300,6 +1355,7 @@ void CServerBrowser::Update()
 		m_RefreshingHttp = false;
 		CleanUp();
 		UpdateFromHttp();
+		log_info("serverbrowser", "loaded %d servers from HTTP", NumServers());
 		// TODO: move this somewhere else
 		Sort();
 		return;
@@ -1786,7 +1842,7 @@ bool CServerBrowser::IsRefreshing() const
 
 bool CServerBrowser::IsGettingServerlist() const
 {
-	return m_pHttp->IsRefreshing();
+	return m_RefreshingHttp;
 }
 
 bool CServerBrowser::IsServerlistError() const
@@ -2444,6 +2500,18 @@ bool CServerBrowser::IsRegistered(const NETADDR &Addr)
 			if(net_addr_comp(&Info.m_aAddresses[j], &Addr) == 0)
 			{
 				return true;
+			}
+		}
+		NETADDR NormalizedAddr = Addr;
+		NormalizedAddr.type &= ~NETTYPE_TW7;
+		for(const CModernTransportInfo *pTransport : {&Info.m_Quic, &Info.m_WebTransport})
+		{
+			for(int j = 0; j < pTransport->m_NumAddresses; j++)
+			{
+				NETADDR Address = pTransport->m_aAddresses[j];
+				Address.type &= ~NETTYPE_TW7;
+				if(Address == NormalizedAddr)
+					return true;
 			}
 		}
 	}

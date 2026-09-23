@@ -14,9 +14,6 @@ CGLSLCompiler::CGLSLCompiler(int OpenGLVersionMajor, int OpenGLVersionMinor, int
 	m_IsOpenGLES = IsOpenGLES;
 
 	m_TextureLODBias = TextureLODBias;
-
-	m_HasTextureArray = false;
-	m_TextureReplaceType = ETextureReplaceType::TEXTURE_2D;
 }
 
 void CGLSLCompiler::AddDefine(const char *pDefineName, const char *pDefineValue)
@@ -31,16 +28,9 @@ void CGLSLCompiler::ClearDefines()
 
 void CGLSLCompiler::ParseLine(std::string &Line, const char *pReadLine, EShaderType Type) const
 {
-	const bool IsNewOpenGL = !m_IsOpenGLES ?
-					 m_OpenGLVersionMajor >= 4 || (m_OpenGLVersionMajor == 3 && m_OpenGLVersionMinor == 3) :
-					 m_OpenGLVersionMajor >= 3;
-	if(!IsNewOpenGL)
+	if(m_IsOpenGLES)
 	{
-		ParseLineOldOpenGL(Line, pReadLine, Type);
-	}
-	else if(m_IsOpenGLES)
-	{
-		ParseLineGLES(Line, pReadLine);
+		ParseLineGLES(Line, pReadLine, Type);
 	}
 	else
 	{
@@ -48,119 +38,7 @@ void CGLSLCompiler::ParseLine(std::string &Line, const char *pReadLine, EShaderT
 	}
 }
 
-void CGLSLCompiler::ParseLineOldOpenGL(std::string &Line, const char *pReadLine, EShaderType Type) const
-{
-	const char *pBuff = pReadLine;
-	char aTmpStr[1024];
-	size_t TmpStrSize = 0;
-	while(*pBuff)
-	{
-		while(*pBuff && str_isspace(*pBuff))
-		{
-			Line.append(1, *pBuff);
-			++pBuff;
-		}
-
-		while(*pBuff && TmpStrSize < sizeof(aTmpStr) - 1 && !str_isspace(*pBuff) && *pBuff != '(' && *pBuff != '.')
-		{
-			aTmpStr[TmpStrSize++] = *pBuff;
-			++pBuff;
-		}
-
-		if(TmpStrSize > 0)
-		{
-			aTmpStr[TmpStrSize] = '\0';
-			TmpStrSize = 0;
-
-			if(str_comp(aTmpStr, "layout") == 0)
-			{
-				// search for ' in'
-				while(*pBuff && !str_startswith(pBuff, " in"))
-				{
-					++pBuff;
-				}
-
-				if(const char *pInStart = str_startswith(pBuff, " in"))
-				{
-					pBuff = pInStart;
-					Line.append("attribute");
-					Line.append(pBuff);
-					return;
-				}
-				else
-				{
-					dbg_msg("shadercompiler", "Fix shader for older OpenGL versions.");
-				}
-			}
-			else if(str_comp(aTmpStr, "noperspective") == 0 || str_comp(aTmpStr, "smooth") == 0 || str_comp(aTmpStr, "flat") == 0)
-			{
-				// search for 'in' or 'out'
-				while(*pBuff && !str_startswith(pBuff, "in") && !str_startswith(pBuff, "out"))
-				{
-					// append anything that is inbetween noperspective & in/out vars
-					Line.push_back(*pBuff);
-					++pBuff;
-				}
-
-				if(const char *pInStart = str_startswith(pBuff, "in"))
-				{
-					pBuff = pInStart;
-				}
-				else if(const char *pOutStart = str_startswith(pBuff, "out"))
-				{
-					pBuff = pOutStart;
-				}
-				else
-				{
-					dbg_msg("shadercompiler", "Fix shader for older OpenGL versions.");
-				}
-
-				Line.append("varying");
-				Line.append(pBuff);
-				return;
-			}
-			else if(str_comp(aTmpStr, "out") == 0 || str_comp(aTmpStr, "in") == 0)
-			{
-				if(Type == EShaderType::FRAGMENT && str_comp(aTmpStr, "out") == 0)
-					return;
-				Line.append("varying");
-				Line.append(pBuff);
-				return;
-			}
-			else if(str_comp(aTmpStr, "FragClr") == 0)
-			{
-				Line.append("gl_FragColor");
-				Line.append(pBuff);
-				return;
-			}
-			else if(str_comp(aTmpStr, "texture") == 0)
-			{
-				if(m_TextureReplaceType == ETextureReplaceType::TEXTURE_2D)
-					Line.append("texture2D");
-				else if(m_TextureReplaceType == ETextureReplaceType::TEXTURE_3D)
-					Line.append("texture3D");
-				else if(m_TextureReplaceType == ETextureReplaceType::TEXTURE_2D_ARRAY)
-					Line.append("texture2DArray");
-				std::string RestLine;
-				ParseLine(RestLine, pBuff, Type);
-				Line.append(RestLine);
-				return;
-			}
-			else
-			{
-				Line.append(aTmpStr);
-			}
-		}
-
-		if(*pBuff)
-		{
-			Line.append(1, *pBuff);
-			++pBuff;
-		}
-	}
-}
-
-void CGLSLCompiler::ParseLineGLES(std::string &Line, const char *pReadLine) const
+void CGLSLCompiler::ParseLineGLES(std::string &Line, const char *pReadLine, EShaderType Type) const
 {
 	const char *pBuff = pReadLine;
 	char aTmpStr[1024];
@@ -197,7 +75,10 @@ void CGLSLCompiler::ParseLineGLES(std::string &Line, const char *pReadLine) cons
 				return;
 			}
 			// since GLES doesn't support texture LOD bias as global state, use the shader function instead(since GLES 3.0 uses shaders only anyway)
-			else if(str_comp(aTmpStr, "texture") == 0)
+			// Only in a fragment shader: GLSL ES 3.00 has the biased overload
+			// of texture() there and nowhere else, so doing this to a vertex
+			// shader would produce a shader that only the ES build rejects.
+			else if(Type == EShaderType::FRAGMENT && str_comp(aTmpStr, "texture") == 0)
 			{
 				Line.append("texture");
 				// check opening and closing brackets to find the end

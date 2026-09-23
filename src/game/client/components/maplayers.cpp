@@ -33,6 +33,11 @@ void CMapLayers::Unload()
 	m_pImages = nullptr;
 }
 
+void CMapLayers::OnShutdown()
+{
+	m_MapRenderer.Clear();
+}
+
 void CMapLayers::OnMapLoad()
 {
 	dbg_assert(m_pLayers != nullptr && m_pImages != nullptr, "map layers must be explicitly bound before loading");
@@ -58,7 +63,7 @@ void CMapLayers::Load(CLayers *pLayers, IMapImages *pImages)
 
 	m_EnvEvaluator = CEnvelopeState(m_pLayers->Map(), m_OnlineOnly);
 	m_EnvEvaluator.OnInterfacesInit(GameClient());
-	m_MapRenderer.Load(m_Type, m_pLayers, m_pImages, &m_EnvEvaluator, ProgressBarCallback, true);
+	m_MapRenderer.Load(m_Type, m_pLayers, m_pImages, &m_EnvEvaluator, ProgressBarCallback);
 }
 
 void CMapLayers::OnRender(const CRenderContext &Context)

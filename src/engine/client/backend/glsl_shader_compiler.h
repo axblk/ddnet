@@ -15,16 +15,7 @@ public:
 		FRAGMENT,
 	};
 
-	enum class ETextureReplaceType
-	{
-		TEXTURE_2D,
-		TEXTURE_3D,
-		TEXTURE_2D_ARRAY,
-	};
-
 	CGLSLCompiler(int OpenGLVersionMajor, int OpenGLVersionMinor, int OpenGLVersionPatch, bool IsOpenGLES, float TextureLODBias);
-	void SetHasTextureArray(bool TextureArray) { m_HasTextureArray = TextureArray; }
-	void SetTextureReplaceType(ETextureReplaceType TextureReplaceType) { m_TextureReplaceType = TextureReplaceType; }
 
 	void AddDefine(const char *pDefineName, const char *pDefineValue);
 	void ClearDefines();
@@ -32,8 +23,7 @@ public:
 	void ParseLine(std::string &Line, const char *pReadLine, EShaderType Type) const;
 
 private:
-	void ParseLineOldOpenGL(std::string &Line, const char *pReadLine, EShaderType Type) const;
-	void ParseLineGLES(std::string &Line, const char *pReadLine) const;
+	void ParseLineGLES(std::string &Line, const char *pReadLine, EShaderType Type) const;
 
 	class CDefine
 	{
@@ -56,9 +46,6 @@ private:
 	bool m_IsOpenGLES;
 
 	float m_TextureLODBias;
-
-	bool m_HasTextureArray;
-	ETextureReplaceType m_TextureReplaceType;
 };
 
 #endif

@@ -201,6 +201,21 @@ int net_addr_from_str(NETADDR *addr, const char *string);
  */
 int net_host_lookup(const char *hostname, NETADDR *addr, int types);
 
+/**
+ * Chooses the socket types to open on a bind address. An address belongs to
+ * one family: asking for the other one as well fails for UDP, and makes
+ * libwebsockets retry the bind forever.
+ *
+ * @ingroup Network-Address
+ *
+ * @param addr The bind address, all zero if none is configured.
+ * @param types The socket types to choose from.
+ *
+ * @return The types of `types` in the family of `addr`, all of them for the
+ * unspecified address (none, `0.0.0.0` or `::`).
+ */
+int net_bindaddr_types(const NETADDR *addr, int types);
+
 #if defined(CONF_PLATFORM_EMSCRIPTEN)
 /**
  * Selects whether websockets are opened as `wss` or `ws`.
@@ -209,21 +224,26 @@ int net_host_lookup(const char *hostname, NETADDR *addr, int types);
  *
  * @param secure Whether to use `wss`.
  *
- * @remark Emscripten tunnels all traffic through websockets, whose scheme is a
- * single global setting instead of a per-socket one, so this affects all
- * connections that are established afterwards.
+ * @remark The browser's websockets take their scheme from a single global
+ * setting instead of a per-socket one, so this affects all connections that
+ * are established afterwards.
  */
 void net_websocket_set_secure(bool secure);
 
 /**
- * Returns the default websocket scheme, which is determined by the protocol of the
- * page, see `other/emscripten/index.html`.
+ * Returns whether websockets use `wss` by default.
  *
  * @ingroup Network-General
- *
- * @return Whether `wss` is the default.
  */
 bool net_websocket_secure_default();
+
+/**
+ * Resets the websocket scheme to the default, which is determined by the protocol
+ * of the page, see `other/emscripten/index.html`.
+ *
+ * @ingroup Network-General
+ */
+void net_websocket_reset_secure();
 #endif
 
 /**
@@ -234,6 +254,36 @@ bool net_websocket_secure_default();
  * @remark You must call this function before using any other network functions.
  */
 void net_init();
+
+/**
+ * The websocket transport. It is built on libwebsockets, which lives in the
+ * engine, so that a program which never opens a websocket links neither of
+ * them. While none is installed the websocket address types cannot be used.
+ * A browser brings its own, which `net_init` installs.
+ *
+ * @ingroup Network-General
+ *
+ * @remark The set the last two take is an `fd_set`. It is passed untyped so
+ * that this header does not have to pull in the platform socket headers.
+ */
+struct NETWEBSOCKET
+{
+	int (*create)(const NETADDR *bindaddr);
+	void (*destroy)(int socket);
+	int (*recv)(int socket, unsigned char *data, size_t maxsize, NETADDR *addr);
+	int (*send)(int socket, const unsigned char *data, size_t size, const NETADDR *addr);
+	int (*fd_set)(int socket, void *set);
+	int (*fd_get)(int socket, void *set);
+};
+
+/**
+ * Installs the websocket transport.
+ *
+ * @ingroup Network-General
+ *
+ * @param transport The transport, which has to outlive every socket opened with it.
+ */
+void net_websocket_transport(const NETWEBSOCKET *transport);
 
 /**
  * If a network operation failed, the error code.
@@ -336,6 +386,9 @@ int net_socket_read_wait(NETSOCKET sock, std::chrono::nanoseconds nanoseconds);
  * @param bindaddr Address to bind the socket to.
  *
  * @return On success it returns an handle to the socket. On failure it returns `nullptr`.
+ *
+ * @remark A browser has no UDP: there the socket only has the websocket types, and
+ * `net_socket_type` tells the callers which addresses it reaches.
  */
 NETSOCKET net_udp_create(NETADDR bindaddr);
 

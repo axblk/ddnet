@@ -14,10 +14,6 @@
 #include <limits>
 #include <string_view>
 
-#if defined(CONF_WEBSOCKETS)
-#include <engine/shared/websockets.h>
-#endif
-
 #if defined(CONF_PLATFORM_EMSCRIPTEN)
 #include <emscripten.h>
 #endif
@@ -100,7 +96,6 @@ static void net_buffer_reinit(NETSOCKET_BUFFER *buffer)
 }
 #endif
 
-#if defined(CONF_WEBSOCKETS)
 static void net_buffer_simple(NETSOCKET_BUFFER *buffer, char **buf, int *size)
 {
 #if defined(CONF_PLATFORM_LINUX)
@@ -111,7 +106,6 @@ static void net_buffer_simple(NETSOCKET_BUFFER *buffer, char **buf, int *size)
 	*size = sizeof(buffer->buf);
 #endif
 }
-#endif
 
 struct NETSOCKET_INTERNAL
 {
@@ -125,6 +119,15 @@ struct NETSOCKET_INTERNAL
 	NETSOCKET_BUFFER buffer;
 };
 static NETSOCKET_INTERNAL invalid_socket = {NETTYPE_INVALID, -1, -1, -1, -1, false};
+
+static const NETWEBSOCKET *websocket_transport = nullptr;
+
+// A socket has websocket parts only if a transport was handed over when it was created.
+static const NETWEBSOCKET &priv_websocket_transport()
+{
+	dbg_assert(websocket_transport != nullptr, "websocket socket without a websocket transport");
+	return *websocket_transport;
+}
 
 const NETADDR NETADDR_ZEROED = {NETTYPE_INVALID, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0};
 
@@ -379,6 +382,11 @@ int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t 
 	} SCHEMES[] = {
 		{"tw-0.6+udp://", 0},
 		{"tw-0.7+udp://", NETTYPE_TW7},
+		// The identity fragment is consumed by the client before connecting.
+		{"ddnet+quic://", 0},
+		{"tw-0.7+quic://", NETTYPE_TW7},
+		{"ddnet+wt://", 0},
+		{"tw-0.7+wt://", NETTYPE_TW7},
 		{"ddnet-20+ws://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6},
 		{"ddnet-20+wss://", NETTYPE_WEBSOCKET_IPV4 | NETTYPE_WEBSOCKET_IPV6 | NETTYPE_WEBSOCKET_TLS},
 	};
@@ -407,8 +415,11 @@ int net_addr_from_url(NETADDR *addr, const char *string, char *host_buf, size_t 
 		{
 			if(start != 0)
 			{
-				// Two at signs.
-				return true;
+				// The scheme matched, so this is a malformed URL. Reporting
+				// "no URL" would make the caller retry it as a host name.
+				if(host_buf)
+					host_buf[0] = '\0';
+				return -1;
 			}
 			start = i + 1;
 		}
@@ -437,7 +448,15 @@ bool net_addr_from_url_lookup(NETADDR *addr, const char *string, int types)
 	char host[128];
 	const int url_failure = net_addr_from_url(addr, string, host, sizeof(host));
 	if(url_failure == 0)
-		return true;
+	{
+		int AddressFamily = addr->type & (NETTYPE_IPV4 | NETTYPE_IPV6);
+		AddressFamily |= (addr->type & NETTYPE_WEBSOCKET_IPV4) != 0 ? NETTYPE_IPV4 : 0;
+		AddressFamily |= (addr->type & NETTYPE_WEBSOCKET_IPV6) != 0 ? NETTYPE_IPV6 : 0;
+		int RequestedFamilies = types & (NETTYPE_IPV4 | NETTYPE_IPV6);
+		RequestedFamilies |= (types & NETTYPE_WEBSOCKET_IPV4) != 0 ? NETTYPE_IPV4 : 0;
+		RequestedFamilies |= (types & NETTYPE_WEBSOCKET_IPV6) != 0 ? NETTYPE_IPV6 : 0;
+		return (AddressFamily & RequestedFamilies) != 0;
+	}
 
 	int url_types = 0;
 	if(url_failure > 0)
@@ -451,10 +470,15 @@ bool net_addr_from_url_lookup(NETADDR *addr, const char *string, int types)
 	}
 	else
 	{
+		if(host[0] == '\0')
+			return false;
 		url_types = addr->type;
 	}
 
-	if(net_host_lookup(host, addr, types) != 0)
+	int LookupTypes = types;
+	LookupTypes |= (types & NETTYPE_WEBSOCKET_IPV4) != 0 ? NETTYPE_IPV4 : 0;
+	LookupTypes |= (types & NETTYPE_WEBSOCKET_IPV6) != 0 ? NETTYPE_IPV6 : 0;
+	if(net_host_lookup(host, addr, LookupTypes) != 0)
 		return false;
 
 	net_addr_apply_url_types(addr, url_types);
@@ -601,7 +625,18 @@ static int priv_net_extract(const char *hostname, char *host, int max_host, int 
 
 		i++;
 		if(hostname[i] == ':')
-			*port = str_toint(hostname + i + 1);
+		{
+			const char *pPort = hostname + i + 1;
+			if(!str_isallnum(pPort))
+				return -1;
+			const char *pEnd = pPort;
+			unsigned short ParsedPort;
+			if(parse_uint(&ParsedPort, &pEnd) != 0 || *pEnd != '\0')
+				return -1;
+			*port = ParsedPort;
+		}
+		else if(hostname[i] != '\0')
+			return -1;
 	}
 	else
 	{
@@ -612,7 +647,18 @@ static int priv_net_extract(const char *hostname, char *host, int max_host, int 
 		host[i] = 0;
 
 		if(hostname[i] == ':')
-			*port = str_toint(hostname + i + 1);
+		{
+			const char *pPort = hostname + i + 1;
+			if(!str_isallnum(pPort))
+				return -1;
+			const char *pEnd = pPort;
+			unsigned short ParsedPort;
+			if(parse_uint(&ParsedPort, &pEnd) != 0 || *pEnd != '\0')
+				return -1;
+			*port = ParsedPort;
+		}
+		else if(hostname[i] != '\0')
+			return -1;
 	}
 
 	return 0;
@@ -646,6 +692,16 @@ static int net_host_lookup_fallback(const char *hostname, NETADDR *addr, int typ
 		}
 	}
 	return -1;
+}
+
+int net_bindaddr_types(const NETADDR *addr, int types)
+{
+	static const unsigned char s_aAny[sizeof(addr->ip)] = {0};
+	if(mem_comp(addr->ip, s_aAny, sizeof(s_aAny)) == 0)
+		return types;
+	if(addr->type & NETTYPE_IPV4)
+		return types & (NETTYPE_IPV4 | NETTYPE_WEBSOCKET_IPV4);
+	return types & (NETTYPE_IPV6 | NETTYPE_WEBSOCKET_IPV6);
 }
 
 int net_host_lookup(const char *hostname, NETADDR *addr, int types)
@@ -689,8 +745,84 @@ int net_host_lookup(const char *hostname, NETADDR *addr, int types)
 }
 
 #if defined(CONF_PLATFORM_EMSCRIPTEN)
+static int priv_net_create_socket(int domain, int type, const NETADDR *bindaddr, bool *address_in_use);
+static void priv_net_close_socket(int sock);
+
 static bool websocket_secure_default = false;
 static bool websocket_secure = false;
+
+// A browser has no UDP. Emscripten's datagram sockets carry every datagram
+// over a websocket to the address it is sent to, so they are the browser's
+// websocket transport and nothing else: a UDP socket would only open
+// websockets to UDP ports, which nothing there takes.
+static int browser_websocket_create(const NETADDR *bindaddr)
+{
+	NETADDR bindaddr_socket = *bindaddr;
+	bindaddr_socket.type = bindaddr->type == NETTYPE_WEBSOCKET_IPV6 ? NETTYPE_IPV6 : NETTYPE_IPV4;
+	bool address_in_use = false;
+	const int sock = priv_net_create_socket(bindaddr_socket.type == NETTYPE_IPV6 ? AF_INET6 : AF_INET, SOCK_DGRAM, &bindaddr_socket, &address_in_use);
+	unsigned long non_blocking = 1;
+	if(sock >= 0 && ioctl(sock, FIONBIO, &non_blocking) == -1)
+	{
+		log_error("net", "Setting non-blocking mode for websocket failed (%s)", net_error_message().c_str());
+	}
+	return sock;
+}
+
+static int browser_websocket_recv(int sock, unsigned char *data, size_t maxsize, NETADDR *addr)
+{
+	sockaddr_storage from;
+	socklen_t from_len = sizeof(from);
+	const int bytes = recvfrom(sock, data, maxsize, 0, (sockaddr *)&from, &from_len);
+	if(bytes <= 0)
+	{
+		return 0;
+	}
+	sockaddr_to_netaddr((sockaddr *)&from, from_len, addr);
+	// The scheme is not kept per websocket, see `net_websocket_set_secure`.
+	addr->type = (addr->type == NETTYPE_IPV6 ? NETTYPE_WEBSOCKET_IPV6 : NETTYPE_WEBSOCKET_IPV4) | (websocket_secure ? NETTYPE_WEBSOCKET_TLS : 0);
+	return bytes;
+}
+
+static int browser_websocket_send(int sock, const unsigned char *data, size_t size, const NETADDR *addr)
+{
+	NETADDR peer = *addr;
+	sockaddr_storage to;
+	socklen_t to_len;
+	if(addr->type & NETTYPE_WEBSOCKET_IPV4)
+	{
+		peer.type = NETTYPE_IPV4;
+		netaddr_to_sockaddr_in(&peer, (sockaddr_in *)&to);
+		to_len = sizeof(sockaddr_in);
+	}
+	else
+	{
+		peer.type = NETTYPE_IPV6;
+		netaddr_to_sockaddr_in6(&peer, (sockaddr_in6 *)&to);
+		to_len = sizeof(sockaddr_in6);
+	}
+	return sendto(sock, data, size, 0, (sockaddr *)&to, to_len);
+}
+
+static int browser_websocket_fd_set(int sock, void *set)
+{
+	FD_SET(sock, (fd_set *)set);
+	return sock;
+}
+
+static int browser_websocket_fd_get(int sock, void *set)
+{
+	return FD_ISSET(sock, (fd_set *)set);
+}
+
+static const NETWEBSOCKET BROWSER_WEBSOCKET_TRANSPORT = {
+	browser_websocket_create,
+	priv_net_close_socket,
+	browser_websocket_recv,
+	browser_websocket_send,
+	browser_websocket_fd_set,
+	browser_websocket_fd_get,
+};
 
 void net_websocket_set_secure(bool secure)
 {
@@ -724,6 +856,11 @@ bool net_websocket_secure_default()
 {
 	return websocket_secure_default;
 }
+
+void net_websocket_reset_secure()
+{
+	net_websocket_set_secure(websocket_secure_default);
+}
 #endif
 
 void net_init()
@@ -734,14 +871,17 @@ void net_init()
 		return url.startsWith("wss") ? 1 : 0;
 	}) != 0;
 	websocket_secure = websocket_secure_default;
+	websocket_transport = &BROWSER_WEBSOCKET_TRANSPORT;
 #endif
 #if defined(CONF_FAMILY_WINDOWS)
 	WSADATA wsa_data;
 	dbg_assert(WSAStartup(MAKEWORD(1, 1), &wsa_data) == 0, "WSAStartup failure");
 #endif
-#if defined(CONF_WEBSOCKETS)
-	websocket_init();
-#endif
+}
+
+void net_websocket_transport(const NETWEBSOCKET *transport)
+{
+	websocket_transport = transport;
 }
 
 int net_errno()
@@ -849,16 +989,14 @@ int net_socket_read_wait(NETSOCKET sock, std::chrono::nanoseconds nanoseconds)
 		FD_SET(sock->ipv6sock, &readfds);
 		maxfd = std::max(maxfd, sock->ipv6sock);
 	}
-#if defined(CONF_WEBSOCKETS)
 	if(sock->web_ipv4sock >= 0)
 	{
-		maxfd = std::max(maxfd, websocket_fd_set(sock->web_ipv4sock, &readfds));
+		maxfd = std::max(maxfd, priv_websocket_transport().fd_set(sock->web_ipv4sock, &readfds));
 	}
 	if(sock->web_ipv6sock >= 0)
 	{
-		maxfd = std::max(maxfd, websocket_fd_set(sock->web_ipv6sock, &readfds));
+		maxfd = std::max(maxfd, priv_websocket_transport().fd_set(sock->web_ipv6sock, &readfds));
 	}
-#endif
 	if(maxfd < 0)
 	{
 		return 0;
@@ -878,16 +1016,14 @@ int net_socket_read_wait(NETSOCKET sock, std::chrono::nanoseconds nanoseconds)
 	{
 		return 1;
 	}
-#if defined(CONF_WEBSOCKETS)
-	if(sock->web_ipv4sock >= 0 && websocket_fd_get(sock->web_ipv4sock, &readfds))
+	if(sock->web_ipv4sock >= 0 && priv_websocket_transport().fd_get(sock->web_ipv4sock, &readfds))
 	{
 		return 1;
 	}
-	if(sock->web_ipv6sock >= 0 && websocket_fd_get(sock->web_ipv6sock, &readfds))
+	if(sock->web_ipv6sock >= 0 && priv_websocket_transport().fd_get(sock->web_ipv6sock, &readfds))
 	{
 		return 1;
 	}
-#endif
 	return 0;
 }
 
@@ -909,14 +1045,12 @@ static void priv_net_close_all_sockets(NETSOCKET sock)
 		sock->type &= ~NETTYPE_IPV4;
 	}
 
-#if defined(CONF_WEBSOCKETS)
 	if(sock->web_ipv4sock >= 0)
 	{
-		websocket_destroy(sock->web_ipv4sock);
+		priv_websocket_transport().destroy(sock->web_ipv4sock);
 		sock->web_ipv4sock = -1;
 		sock->type &= ~NETTYPE_WEBSOCKET_IPV4;
 	}
-#endif
 
 	if(sock->ipv6sock >= 0)
 	{
@@ -925,14 +1059,12 @@ static void priv_net_close_all_sockets(NETSOCKET sock)
 		sock->type &= ~NETTYPE_IPV6;
 	}
 
-#if defined(CONF_WEBSOCKETS)
 	if(sock->web_ipv6sock >= 0)
 	{
-		websocket_destroy(sock->web_ipv6sock);
+		priv_websocket_transport().destroy(sock->web_ipv6sock);
 		sock->web_ipv6sock = -1;
 		sock->type &= ~NETTYPE_WEBSOCKET_IPV6;
 	}
-#endif
 
 	free(sock);
 }
@@ -1015,6 +1147,10 @@ static int priv_net_create_socket(int domain, int type, const NETADDR *bindaddr,
 
 NETSOCKET net_udp_create(NETADDR bindaddr)
 {
+#if defined(CONF_PLATFORM_EMSCRIPTEN)
+	// A browser has no UDP, only websockets (`BROWSER_WEBSOCKET_TRANSPORT`).
+	bindaddr.type &= ~(NETTYPE_IPV4 | NETTYPE_IPV6);
+#endif
 	NETSOCKET sock = (NETSOCKET_INTERNAL *)malloc(sizeof(*sock));
 	*sock = invalid_socket;
 	bool address_in_use = false;
@@ -1049,19 +1185,17 @@ NETSOCKET net_udp_create(NETADDR bindaddr)
 		}
 	}
 
-#if defined(CONF_WEBSOCKETS)
-	if(bindaddr.type & NETTYPE_WEBSOCKET_IPV4)
+	if(websocket_transport != nullptr && (bindaddr.type & NETTYPE_WEBSOCKET_IPV4))
 	{
 		NETADDR bindaddr_websocket_ipv4 = bindaddr;
 		bindaddr_websocket_ipv4.type = NETTYPE_WEBSOCKET_IPV4;
-		const int socket = websocket_create(&bindaddr_websocket_ipv4);
+		const int socket = websocket_transport->create(&bindaddr_websocket_ipv4);
 		if(socket >= 0)
 		{
 			sock->type |= NETTYPE_WEBSOCKET_IPV4;
 			sock->web_ipv4sock = socket;
 		}
 	}
-#endif
 
 	if(bindaddr.type & NETTYPE_IPV6)
 	{
@@ -1096,19 +1230,17 @@ NETSOCKET net_udp_create(NETADDR bindaddr)
 		}
 	}
 
-#if defined(CONF_WEBSOCKETS)
-	if(bindaddr.type & NETTYPE_WEBSOCKET_IPV6)
+	if(websocket_transport != nullptr && (bindaddr.type & NETTYPE_WEBSOCKET_IPV6))
 	{
 		NETADDR bindaddr_websocket_ipv6 = bindaddr;
 		bindaddr_websocket_ipv6.type = NETTYPE_WEBSOCKET_IPV6;
-		const int socket = websocket_create(&bindaddr_websocket_ipv6);
+		const int socket = websocket_transport->create(&bindaddr_websocket_ipv6);
 		if(socket >= 0)
 		{
 			sock->type |= NETTYPE_WEBSOCKET_IPV6;
 			sock->web_ipv6sock = socket;
 		}
 	}
-#endif
 
 	if(sock->type == NETTYPE_INVALID || address_in_use)
 	{
@@ -1171,7 +1303,6 @@ int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size
 		}
 	}
 
-#if defined(CONF_WEBSOCKETS)
 	if(addr->type & NETTYPE_WEBSOCKET_IPV4)
 	{
 		if(sock->web_ipv4sock >= 0)
@@ -1182,7 +1313,7 @@ int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size
 			}
 			else
 			{
-				d = websocket_send(sock->web_ipv4sock, (const unsigned char *)data, size, addr);
+				d = priv_websocket_transport().send(sock->web_ipv4sock, (const unsigned char *)data, size, addr);
 			}
 		}
 		else
@@ -1190,7 +1321,6 @@ int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size
 			log_error("net", "Cannot send Websocket IPv4 traffic to this socket");
 		}
 	}
-#endif
 
 	if(addr->type & NETTYPE_IPV6)
 	{
@@ -1223,7 +1353,6 @@ int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size
 		}
 	}
 
-#if defined(CONF_WEBSOCKETS)
 	if(addr->type & NETTYPE_WEBSOCKET_IPV6)
 	{
 		if(sock->web_ipv6sock >= 0)
@@ -1234,7 +1363,7 @@ int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size
 			}
 			else
 			{
-				d = websocket_send(sock->web_ipv6sock, (const unsigned char *)data, size, addr);
+				d = priv_websocket_transport().send(sock->web_ipv6sock, (const unsigned char *)data, size, addr);
 			}
 		}
 		else
@@ -1242,7 +1371,6 @@ int net_udp_send(NETSOCKET sock, const NETADDR *addr, const void *data, int size
 			log_error("net", "Cannot send Websocket IPv6 traffic to this socket");
 		}
 	}
-#endif
 
 	network_stats.sent_bytes += size;
 	network_stats.sent_packets++;
@@ -1327,13 +1455,12 @@ int net_udp_recv(NETSOCKET sock, NETADDR *addr, unsigned char **data)
 	}
 #endif
 
-#if defined(CONF_WEBSOCKETS)
 	if(sock->web_ipv4sock >= 0)
 	{
 		char *buf;
 		int size;
 		net_buffer_simple(&sock->buffer, &buf, &size);
-		bytes = websocket_recv(sock->web_ipv4sock, (unsigned char *)buf, size, addr);
+		bytes = priv_websocket_transport().recv(sock->web_ipv4sock, (unsigned char *)buf, size, addr);
 		*data = (unsigned char *)buf;
 		if(bytes > 0)
 		{
@@ -1347,7 +1474,7 @@ int net_udp_recv(NETSOCKET sock, NETADDR *addr, unsigned char **data)
 		char *buf;
 		int size;
 		net_buffer_simple(&sock->buffer, &buf, &size);
-		bytes = websocket_recv(sock->web_ipv6sock, (unsigned char *)buf, size, addr);
+		bytes = priv_websocket_transport().recv(sock->web_ipv6sock, (unsigned char *)buf, size, addr);
 		*data = (unsigned char *)buf;
 		if(bytes > 0)
 		{
@@ -1355,7 +1482,6 @@ int net_udp_recv(NETSOCKET sock, NETADDR *addr, unsigned char **data)
 			return bytes;
 		}
 	}
-#endif
 
 	return bytes < 0 ? -1 : 0;
 }

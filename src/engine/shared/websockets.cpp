@@ -23,8 +23,15 @@
 
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
+
+// Secure websockets need libwebsockets with TLS through OpenSSL, whose
+// certificate and verification hooks this uses.
+#if defined(LWS_WITH_TLS) && defined(LWS_OPENSSL_SUPPORT) && !defined(LWS_WITH_MBEDTLS)
+#define WEBSOCKETS_TLS
+#endif
 
 // NOLINTBEGIN(readability-identifier-naming)
 struct websocket_chunk
@@ -60,6 +67,8 @@ static constexpr int WEBSOCKET_MAX_ACCEPTS_PER_SECOND = 50;
 static constexpr int WEBSOCKET_MAX_ACCEPTS_PER_SECOND_PER_IP = 10;
 // Peers tracked for the per peer limit, the one idle the longest is replaced.
 static constexpr int WEBSOCKET_ACCEPT_TRACKED_IPS = 256;
+// Leave room in the caller's fd_set for the UDP sockets and other descriptors.
+static constexpr int WEBSOCKET_MAX_CONNECTIONS = FD_SETSIZE > 16 ? FD_SETSIZE - 16 : 1;
 #if defined(LWS_WITH_PEER_LIMITS)
 // Bounds concurrent connections per peer. Only available when lws was built with
 // peer limits, so the accept rate limits above cannot rely on it.
@@ -77,10 +86,6 @@ struct accept_counter
 struct context_data
 {
 	char bindaddr_str[NETADDR_MAXSTRSIZE];
-	// Copies of the paths as they were when the context was created. lws keeps its
-	// own copy, which only these still match after the config has been changed.
-	char ssl_cert_path[IO_MAX_PATH_LENGTH];
-	char ssl_key_path[IO_MAX_PATH_LENGTH];
 	lws_context_creation_info creation_info;
 	lws_context *context;
 	std::map<NETADDR, per_session_data *> port_map;
@@ -95,7 +100,225 @@ struct context_data
 
 // Client has main, dummy and contact connections with IPv4 and IPv6
 static context_data contexts[3 * 2];
-static std::map<lws_context *, context_data *> contexts_map;
+
+// How a client checks the certificate of a secure websocket server, and what
+// the server showed.
+struct client_tls_target
+{
+	char host[256];
+	// TOFU takes any key and leaves remembering it to the caller.
+	CModernTransportPin pin;
+	// What the last handshake showed. A connection to the same address is
+	// used again without another handshake, so this stays when the pin
+	// changes, and the key is checked against the new one.
+	SHA256_DIGEST presented;
+	bool has_presented;
+	// The name Web PKI accepted the certificate of the last handshake for,
+	// empty if it was not checked that way.
+	char webpki_host[256];
+	// Whether a handshake failed because the certificate was refused: not the
+	// pinned key, or not valid for Web PKI.
+	bool failed;
+};
+
+// By the address of the server without `NETTYPE_WEBSOCKET_TLS`. Entries stay,
+// a connection points to its own for as long as it runs.
+static std::map<NETADDR, client_tls_target> client_tls_targets;
+
+// Connections are known by the address of the peer, which is the same for
+// `ws` and `wss`.
+static NETADDR websocket_session_addr(const NETADDR &addr)
+{
+	NETADDR session_addr = addr;
+	session_addr.type &= ~NETTYPE_WEBSOCKET_TLS;
+	return session_addr;
+}
+
+#if defined(WEBSOCKETS_TLS)
+// What a DDNet client offers next to HTTP/1.1, as raw QUIC does, to be shown
+// the identity key of the server rather than its Web PKI certificate.
+static const unsigned char DDNET_ALPN[] = {'d', 'd', 'n', 'e', 't', '/', '1'};
+
+// A server certificate as OpenSSL takes it.
+struct tls_certificate
+{
+	X509 *leaf = nullptr;
+	STACK_OF(X509) *chain = nullptr;
+	EVP_PKEY *private_key = nullptr;
+
+	tls_certificate() = default;
+	tls_certificate(const tls_certificate &) = delete;
+	tls_certificate &operator=(const tls_certificate &) = delete;
+	~tls_certificate()
+	{
+		X509_free(leaf);
+		sk_X509_pop_free(chain, X509_free);
+		EVP_PKEY_free(private_key);
+	}
+};
+
+// Each server handshake takes the certificates that are current when it
+// starts: the identity one for DDNet clients where raw QUIC has one, the TLS
+// certificate for everyone else.
+static std::shared_ptr<const tls_certificate> server_certificate;
+static std::shared_ptr<const tls_certificate> server_identity;
+// Where a handshake keeps whether the client offered `DDNET_ALPN`.
+static int ddnet_alpn_index = -1;
+
+// The identity key of raw QUIC is stored as PKCS #8 version 2, with the public
+// key after the private one, and the OpenSSL of Ubuntu 24.04 (3.0) reads only
+// version 1. An Ed25519 key of version 2 starts like one of version 1, so the
+// private key is read off where both have it.
+static EVP_PKEY *ed25519_private_key_v2(const unsigned char *private_key, size_t private_key_size)
+{
+	// SEQUENCE { INTEGER 1, SEQUENCE { OID 1.3.101.112 }, OCTET STRING { OCTET STRING (32) }, [1] public key }
+	static const unsigned char prefix[] = {0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20};
+	constexpr size_t seed_size = 32;
+	if(private_key_size < 2 + sizeof(prefix) + seed_size || private_key_size - 2 > 0x7f || private_key[0] != 0x30 || private_key[1] != private_key_size - 2 || mem_comp(private_key + 2, prefix, sizeof(prefix)) != 0)
+	{
+		return nullptr;
+	}
+	return EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr, private_key + 2 + sizeof(prefix), seed_size);
+}
+
+static std::shared_ptr<const tls_certificate> parse_certificate(const unsigned char *chain, size_t chain_size, const unsigned char *private_key, size_t private_key_size, char *error, size_t error_size)
+{
+	auto certificate = std::make_shared<tls_certificate>();
+	certificate->chain = sk_X509_new_null();
+	const unsigned char *next = chain;
+	const unsigned char *end = chain + chain_size;
+	while(certificate->chain != nullptr && next < end)
+	{
+		X509 *x509 = d2i_X509(nullptr, &next, (long)(end - next));
+		if(x509 == nullptr)
+		{
+			break;
+		}
+		if(certificate->leaf == nullptr)
+		{
+			certificate->leaf = x509;
+		}
+		else if(sk_X509_push(certificate->chain, x509) <= 0)
+		{
+			X509_free(x509);
+			break;
+		}
+	}
+	const unsigned char *key = private_key;
+	if(next == end && certificate->leaf != nullptr)
+	{
+		certificate->private_key = d2i_AutoPrivateKey(nullptr, &key, (long)private_key_size);
+		if(certificate->private_key == nullptr)
+		{
+			certificate->private_key = ed25519_private_key_v2(private_key, private_key_size);
+		}
+	}
+	const bool valid = certificate->private_key != nullptr && X509_check_private_key(certificate->leaf, certificate->private_key) == 1;
+	ERR_clear_error();
+	if(!valid)
+	{
+		str_copy(error, "OpenSSL cannot serve the TLS certificate and key", error_size);
+		return nullptr;
+	}
+	return certificate;
+}
+
+static int websocket_client_hello_callback(SSL *ssl, int *alert, void *arg)
+{
+	const unsigned char *alpn;
+	size_t alpn_size;
+	bool ddnet = false;
+	// ProtocolNameList: a two byte length, then each name after its one byte length.
+	if(SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_application_layer_protocol_negotiation, &alpn, &alpn_size) == 1 && alpn_size >= 2)
+	{
+		for(size_t offset = 2; offset < alpn_size && !ddnet; offset += 1 + alpn[offset])
+		{
+			ddnet = alpn[offset] == sizeof(DDNET_ALPN) && offset + 1 + sizeof(DDNET_ALPN) <= alpn_size && mem_comp(&alpn[offset + 1], DDNET_ALPN, sizeof(DDNET_ALPN)) == 0;
+		}
+	}
+	SSL_set_ex_data(ssl, ddnet_alpn_index, ddnet ? ssl : nullptr);
+	return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+static int websocket_server_certificate_callback(SSL *ssl, void *arg)
+{
+	const bool ddnet = SSL_get_ex_data(ssl, ddnet_alpn_index) != nullptr;
+	const std::shared_ptr<const tls_certificate> certificate = ddnet && server_identity != nullptr ? server_identity : server_certificate;
+	if(certificate == nullptr)
+	{
+		return 0;
+	}
+	// Whatever key type the certificate before had, only this one is offered.
+	SSL_certs_clear(ssl);
+	return SSL_use_cert_and_key(ssl, certificate->leaf, certificate->private_key, certificate->chain, 1) == 1 ? 1 : 0;
+}
+
+static bool certificate_spki_sha256(X509 *certificate, SHA256_DIGEST *spki_sha256)
+{
+	unsigned char *spki = nullptr;
+	const int spki_size = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(certificate), &spki);
+	if(spki_size <= 0)
+	{
+		return false;
+	}
+	*spki_sha256 = sha256(spki, spki_size);
+	OPENSSL_free(spki);
+	return true;
+}
+
+// Remembers the key of the end-entity certificate, and where the key is what
+// the server is trusted by, pinned or on first use, checks only that: the
+// chain, the names and the dates do not count, the handshake proves that the
+// server holds the key. Web PKI is left to OpenSSL.
+static int websocket_check_server_key(client_tls_target &target, X509_STORE_CTX *x509_ctx, bool preverify_ok)
+{
+	const bool by_key = target.pin.m_Trust == EModernTransportTrust::SPKI_HASH || target.pin.m_Trust == EModernTransportTrust::TOFU;
+	const bool end_entity = X509_STORE_CTX_get_error_depth(x509_ctx) == 0;
+	if(end_entity)
+	{
+		X509 *certificate = X509_STORE_CTX_get_current_cert(x509_ctx);
+		target.has_presented = certificate != nullptr && certificate_spki_sha256(certificate, &target.presented);
+		target.webpki_host[0] = '\0';
+	}
+	if(!by_key)
+	{
+		// What OpenSSL refuses, the connection fails with. The end-entity
+		// certificate comes last, with the result for the whole chain.
+		if(!preverify_ok && X509_STORE_CTX_get_error(x509_ctx) != X509_V_OK)
+		{
+			target.failed = true;
+		}
+		else if(end_entity)
+		{
+			str_copy(target.webpki_host, target.host);
+		}
+		return 0;
+	}
+	if(!end_entity)
+	{
+		X509_STORE_CTX_set_error(x509_ctx, X509_V_OK);
+		return 0;
+	}
+	if(!target.has_presented)
+	{
+		log_error("websockets", "Cannot read the key of the server certificate of '%s'", target.host);
+		target.failed = true;
+		X509_STORE_CTX_set_error(x509_ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+		return 1;
+	}
+	if(target.pin.m_Trust == EModernTransportTrust::SPKI_HASH && target.presented != target.pin.m_Fingerprint)
+	{
+		char presented_str[SHA256_MAXSTRSIZE];
+		sha256_str(target.presented, presented_str, sizeof(presented_str));
+		log_error("websockets", "server key does not match the pin (presented %s)", presented_str);
+		target.failed = true;
+		X509_STORE_CTX_set_error(x509_ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+		return 1;
+	}
+	X509_STORE_CTX_set_error(x509_ctx, X509_V_OK);
+	return 0;
+}
+#endif
 
 static lws_context *websocket_context(int socket)
 {
@@ -112,6 +335,12 @@ static void receive_chunk(context_data *ctx_data, per_session_data *pss, const v
 	chunk->size = len;
 	chunk->read = 0;
 	chunk->addr = pss->addr;
+	// A secure connection to a server is known by its address with the scheme
+	// it was opened with.
+	if(lws_get_opaque_user_data(pss->wsi) != nullptr)
+	{
+		chunk->addr.type |= NETTYPE_WEBSOCKET_TLS;
+	}
 	mem_copy(&chunk->data[0], in, len);
 }
 
@@ -176,9 +405,49 @@ static accept_counter *accept_counter_for_addr(context_data *ctx_data, const NET
 
 static int websocket_protocol_callback(lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len)
 {
+	switch(reason)
+	{
+#if defined(WEBSOCKETS_TLS)
+	case LWS_CALLBACK_OPENSSL_LOAD_EXTRA_SERVER_VERIFY_CERTS:
+		// The certificate is handed to each handshake rather than loaded once,
+		// so that a new one reaches the handshakes from then on.
+		if(ddnet_alpn_index < 0)
+		{
+			ddnet_alpn_index = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+		}
+		SSL_CTX_set_client_hello_cb(static_cast<SSL_CTX *>(user), websocket_client_hello_callback, nullptr);
+		SSL_CTX_set_cert_cb(static_cast<SSL_CTX *>(user), websocket_server_certificate_callback, nullptr);
+		return 0;
+
+	case LWS_CALLBACK_OPENSSL_LOAD_EXTRA_CLIENT_VERIFY_CERTS:
+#if !defined(LWS_SSL_CLIENT_USE_OS_CA_CERTS)
+		// Web PKI is checked against the certificate authorities of the system.
+		SSL_CTX_set_default_verify_paths(static_cast<SSL_CTX *>(user));
+#endif
+		return 0;
+
+	case LWS_CALLBACK_OPENSSL_PERFORM_SERVER_CERT_VERIFICATION:
+	{
+		auto *target = static_cast<client_tls_target *>(lws_get_opaque_user_data(wsi));
+		return target != nullptr ? websocket_check_server_key(*target, static_cast<X509_STORE_CTX *>(user), len != 0) : 0;
+	}
+#endif
+
+	case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
+		log_error("websockets", "Connection failed: %s", in != nullptr ? static_cast<const char *>(in) : "unknown error");
+		return 0;
+
+	default:
+		break;
+	}
+
 	per_session_data *pss = (per_session_data *)user;
 	lws_context *context = lws_get_context(wsi);
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
+	if(ctx_data == nullptr)
+	{
+		return 0;
+	}
 	switch(reason)
 	{
 	case LWS_CALLBACK_FILTER_NETWORK_CONNECTION:
@@ -194,13 +463,46 @@ static int websocket_protocol_callback(lws *wsi, enum lws_callback_reasons reaso
 		{
 			return 1;
 		}
-		return count_accept(&ctx_data->accepts_total, WEBSOCKET_MAX_ACCEPTS_PER_SECOND, now) ? 0 : 1;
+		if(!count_accept(&ctx_data->accepts_total, WEBSOCKET_MAX_ACCEPTS_PER_SECOND, now))
+		{
+			return 1;
+		}
+		if(
+#if !defined(CONF_FAMILY_WINDOWS)
+			filter_args->accept_fd >= FD_SETSIZE ||
+#endif
+			ctx_data->adopted_wsis.size() >= WEBSOCKET_MAX_CONNECTIONS)
+		{
+			return 1;
+		}
+		return 0;
+	}
+
+	case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION:
+	{
+		if(g_Config.m_SvWebsocketOrigin[0] == '\0')
+			return 0;
+		char aOrigin[256];
+		if(lws_hdr_copy(wsi, aOrigin, sizeof(aOrigin), WSI_TOKEN_ORIGIN) < 0 || str_comp(aOrigin, g_Config.m_SvWebsocketOrigin) != 0)
+		{
+			log_debug("websockets", "Rejected websocket connection with disallowed Origin");
+			return 1;
+		}
+		return 0;
 	}
 
 	case LWS_CALLBACK_SERVER_NEW_CLIENT_INSTANTIATED:
 		// Fires once the accepted connection has its socket attached. From here on
 		// every death of the wsi goes through LWS_CALLBACK_WSI_DESTROY, which is
 		// not guaranteed for wsis that failed adoption before this point.
+		if(lws_get_socket_fd(wsi) < 0 ||
+#if !defined(CONF_FAMILY_WINDOWS)
+			lws_get_socket_fd(wsi) >= FD_SETSIZE ||
+#endif
+			ctx_data->adopted_wsis.size() >= WEBSOCKET_MAX_CONNECTIONS)
+		{
+			return 1;
+		}
 		ctx_data->adopted_wsis.insert(wsi);
 		return 0;
 
@@ -249,12 +551,10 @@ static int websocket_protocol_callback(lws *wsi, enum lws_callback_reasons reaso
 		[[fallthrough]];
 	case LWS_CALLBACK_CLOSED:
 	{
-		if(pss == nullptr || pss->addr.type == NETTYPE_INVALID)
-		{
-			// Never registered in port_map, e.g. a refused ws-over-h2 stream or a
-			// failed handshake, so there is no connection to report as closed.
+		// A rejected HTTP/WebSocket handshake can be closed before ESTABLISHED
+		// initialized the per-session address and buffers.
+		if(pss == nullptr || pss->wsi != wsi || pss->addr.type == NETTYPE_INVALID)
 			return 0;
-		}
 		char addr_str[NETADDR_MAXSTRSIZE];
 		net_addr_str(&pss->addr, addr_str, sizeof(addr_str), true);
 		log_trace("websockets", "Connection closed with '%s'", addr_str);
@@ -361,42 +661,94 @@ static void websocket_log_callback(int level, const char *line)
 	log_log(websocket_level_to_loglevel(level), "websockets", "%s", line_truncated);
 }
 
-void websocket_init()
+bool websocket_tls_available()
 {
-	lws_set_log_level(LLL_ERR | LLL_WARN | LLL_NOTICE | LLL_INFO, websocket_log_callback);
-}
-
-void websocket_reload_certs()
-{
-#if defined(LWS_WITH_TLS)
-	for(context_data &ctx_data : contexts)
-	{
-		if(ctx_data.context == nullptr || ctx_data.creation_info.ssl_cert_filepath == nullptr)
-		{
-			continue;
-		}
-		if(str_comp(ctx_data.ssl_cert_path, g_Config.m_SvWebsocketCert) != 0 || str_comp(ctx_data.ssl_key_path, g_Config.m_SvWebsocketKey) != 0)
-		{
-			// lws can only reload a certificate under the path it was given at startup,
-			// so changing the config and reloading would silently keep the old one.
-			log_warn("websockets", "Cannot reload certificate from a different path than '%s', restart the server instead", ctx_data.ssl_cert_path);
-			continue;
-		}
-		log_info("websockets", "Reloading certificate '%s'", ctx_data.ssl_cert_path);
-		// lws reports a certificate that fails to load only in its own log and keeps
-		// serving the old one.
-		if(lws_tls_cert_updated(ctx_data.context, ctx_data.ssl_cert_path, ctx_data.ssl_key_path, nullptr, 0, nullptr, 0) != 0)
-		{
-			log_error("websockets", "Failed to reload certificate '%s'", ctx_data.ssl_cert_path);
-		}
-	}
+#if defined(WEBSOCKETS_TLS)
+	return true;
 #else
-	log_error("websockets", "Cannot reload certificate: libwebsockets was built without TLS support");
+	return false;
 #endif
 }
 
-int websocket_create(const NETADDR *bindaddr)
+bool websocket_set_server_certificate(const unsigned char *chain, size_t chain_size, const unsigned char *private_key, size_t private_key_size, char *error, size_t error_size)
 {
+#if defined(WEBSOCKETS_TLS)
+	std::shared_ptr<const tls_certificate> certificate = parse_certificate(chain, chain_size, private_key, private_key_size, error, error_size);
+	if(certificate == nullptr)
+	{
+		return false;
+	}
+	server_certificate = std::move(certificate);
+	return true;
+#else
+	str_copy(error, "libwebsockets was built without TLS through OpenSSL", error_size);
+	return false;
+#endif
+}
+
+bool websocket_set_server_identity(const unsigned char *chain, size_t chain_size, const unsigned char *private_key, size_t private_key_size, char *error, size_t error_size)
+{
+#if defined(WEBSOCKETS_TLS)
+	if(chain_size == 0)
+	{
+		server_identity = nullptr;
+		return true;
+	}
+	std::shared_ptr<const tls_certificate> identity = parse_certificate(chain, chain_size, private_key, private_key_size, error, error_size);
+	if(identity == nullptr)
+	{
+		return false;
+	}
+	server_identity = std::move(identity);
+	return true;
+#else
+	str_copy(error, "libwebsockets was built without TLS through OpenSSL", error_size);
+	return false;
+#endif
+}
+
+bool websocket_server_tls()
+{
+#if defined(WEBSOCKETS_TLS)
+	return server_certificate != nullptr;
+#else
+	return false;
+#endif
+}
+
+void websocket_set_client_tls(const NETADDR *addr, const char *host, const CModernTransportPin &pin)
+{
+	client_tls_target &target = client_tls_targets[websocket_session_addr(*addr)];
+	str_copy(target.host, host);
+	target.pin = pin;
+	target.failed = false;
+}
+
+bool websocket_client_tls_result(const NETADDR *addr, SHA256_DIGEST *spki_sha256, bool *failed)
+{
+	const auto it = client_tls_targets.find(websocket_session_addr(*addr));
+	if(it == client_tls_targets.end())
+	{
+		return false;
+	}
+	const client_tls_target &target = it->second;
+	// A connection that is used again was checked another way before, and
+	// cannot stand in for Web PKI.
+	const bool webpki_missing = target.pin.m_Trust == EModernTransportTrust::WEBPKI && target.has_presented && str_comp(target.webpki_host, target.host) != 0;
+	*failed = target.failed || webpki_missing;
+	*spki_sha256 = target.presented;
+	return target.has_presented;
+}
+
+static int websocket_create(const NETADDR *bindaddr)
+{
+	static bool logging_set = false;
+	if(!logging_set)
+	{
+		lws_set_log_level(LLL_ERR | LLL_WARN | LLL_NOTICE | LLL_INFO, websocket_log_callback);
+		logging_set = true;
+	}
+
 	// find free context
 	int first_free = -1;
 	for(int i = 0; i < (int)std::size(contexts); i++)
@@ -414,6 +766,10 @@ int websocket_create(const NETADDR *bindaddr)
 	}
 
 	context_data *ctx_data = &contexts[first_free];
+	ctx_data->port_map.clear();
+	ctx_data->adopted_wsis.clear();
+	mem_zero(&ctx_data->accepts_total, sizeof(ctx_data->accepts_total));
+	mem_zero(ctx_data->accepts_per_ip, sizeof(ctx_data->accepts_per_ip));
 	mem_zero(&ctx_data->creation_info, sizeof(ctx_data->creation_info));
 	ctx_data->creation_info.options = LWS_SERVER_OPTION_FAIL_UPON_UNABLE_TO_BIND;
 	if(bindaddr->type == NETTYPE_WEBSOCKET_IPV6)
@@ -441,26 +797,15 @@ int websocket_create(const NETADDR *bindaddr)
 #if defined(LWS_WITH_PEER_LIMITS)
 	ctx_data->creation_info.ip_limit_wsi = WEBSOCKET_MAX_CONNECTIONS_PER_IP;
 #endif
-	if(g_Config.m_SvWebsocketCert[0] != '\0' || g_Config.m_SvWebsocketKey[0] != '\0')
+#if defined(WEBSOCKETS_TLS)
+	// Any websocket can open secure connections, and serves them where a
+	// server certificate is set.
+	ctx_data->creation_info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+	if(server_certificate != nullptr)
 	{
-#if defined(LWS_WITH_TLS)
-		if(g_Config.m_SvWebsocketCert[0] == '\0' || g_Config.m_SvWebsocketKey[0] == '\0')
-		{
-			log_error("websockets", "sv_websocket_cert and sv_websocket_key must both be set to serve wss");
-			return -1;
-		}
-		str_copy(ctx_data->ssl_cert_path, g_Config.m_SvWebsocketCert);
-		str_copy(ctx_data->ssl_key_path, g_Config.m_SvWebsocketKey);
-		ctx_data->creation_info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-		ctx_data->creation_info.ssl_cert_filepath = ctx_data->ssl_cert_path;
-		ctx_data->creation_info.ssl_private_key_filepath = ctx_data->ssl_key_path;
-#else
-		// lws without TLS support ignores the certificate config and would
-		// silently serve unencrypted websockets instead of wss.
-		log_error("websockets", "Cannot serve wss: libwebsockets was built without TLS support");
-		return -1;
-#endif
+		ctx_data->creation_info.options |= LWS_SERVER_OPTION_CREATE_VHOST_SSL_CTX;
 	}
+#endif
 	ctx_data->creation_info.gid = -1;
 	ctx_data->creation_info.uid = -1;
 	ctx_data->creation_info.user = ctx_data;
@@ -470,20 +815,18 @@ int websocket_create(const NETADDR *bindaddr)
 	{
 		return -1;
 	}
-	contexts_map[ctx_data->context] = ctx_data;
 	ctx_data->recv_buffer.Init();
 	return first_free;
 }
 
-void websocket_destroy(int socket)
+static void websocket_destroy(int socket)
 {
 	lws_context *context = websocket_context(socket);
 	lws_context_destroy(context);
-	contexts_map.erase(context);
 	contexts[socket].context = nullptr;
 }
 
-int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *addr)
+static int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *addr)
 {
 	lws_context *context = websocket_context(socket);
 	const int service_result = lws_service(context, -1);
@@ -492,7 +835,7 @@ int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *add
 		return service_result;
 	}
 
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
 	websocket_chunk *chunk = ctx_data->recv_buffer.First();
 	if(chunk == nullptr)
 	{
@@ -516,11 +859,12 @@ int websocket_recv(int socket, unsigned char *data, size_t maxsize, NETADDR *add
 	}
 }
 
-int websocket_send(int socket, const unsigned char *data, size_t size, const NETADDR *addr)
+static int websocket_send(int socket, const unsigned char *data, size_t size, const NETADDR *addr)
 {
 	lws_context *context = websocket_context(socket);
-	context_data *ctx_data = contexts_map[context];
-	per_session_data *pss = ctx_data->port_map[*addr];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
+	const NETADDR session_addr = websocket_session_addr(*addr);
+	per_session_data *pss = ctx_data->port_map[session_addr];
 	if(pss == nullptr)
 	{
 		char addr_str[NETADDR_MAXSTRSIZE];
@@ -530,13 +874,41 @@ int websocket_send(int socket, const unsigned char *data, size_t size, const NET
 		ccinfo.address = addr_str;
 		ccinfo.port = addr->port;
 		ccinfo.protocol = protocols[0].name;
+		if((addr->type & NETTYPE_WEBSOCKET_TLS) != 0)
+		{
+#if defined(WEBSOCKETS_TLS)
+			client_tls_target &target = client_tls_targets[session_addr];
+			// A new connection, which shows its certificate anew.
+			target.has_presented = false;
+			target.webpki_host[0] = '\0';
+			if(target.host[0] == '\0')
+			{
+				// Without a name the certificate is checked for the address,
+				// an IPv6 one without its brackets.
+				const bool brackets = addr_str[0] == '[';
+				str_truncate(target.host, sizeof(target.host), addr_str + brackets, str_length(addr_str) - 2 * brackets);
+			}
+			if(target.pin.m_Trust == EModernTransportTrust::INVALID)
+			{
+				target.pin.m_Trust = EModernTransportTrust::WEBPKI;
+			}
+			const bool by_key = target.pin.m_Trust == EModernTransportTrust::SPKI_HASH || target.pin.m_Trust == EModernTransportTrust::TOFU;
+			ccinfo.ssl_connection = LCCSCF_USE_SSL | (by_key ? LCCSCF_SKIP_SERVER_CERT_HOSTNAME_CHECK : 0);
+			ccinfo.host = target.host;
+			ccinfo.alpn = "ddnet/1,http/1.1";
+			ccinfo.opaque_user_data = &target;
+#else
+			log_error("websockets", "Cannot open wss: libwebsockets was built without TLS through OpenSSL");
+			return -1;
+#endif
+		}
 		lws *wsi = lws_client_connect_via_info(&ccinfo);
 		if(wsi == nullptr)
 		{
 			return -1;
 		}
 		lws_service(context, -1);
-		pss = ctx_data->port_map[*addr];
+		pss = ctx_data->port_map[session_addr];
 		if(pss == nullptr)
 		{
 			return -1;
@@ -556,17 +928,22 @@ int websocket_send(int socket, const unsigned char *data, size_t size, const NET
 	return size;
 }
 
-int websocket_fd_set(int socket, fd_set *set)
+static int websocket_fd_set(int socket, void *set_untyped)
 {
+	fd_set *set = static_cast<fd_set *>(set_untyped);
 	lws_context *context = websocket_context(socket);
 	lws_service(context, -1);
 
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
 	int max = 0;
 	for(lws *wsi : ctx_data->adopted_wsis)
 	{
 		const int fd = lws_get_socket_fd(wsi);
-		if(fd < 0)
+		if(fd < 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			|| fd >= FD_SETSIZE
+#endif
+		)
 		{
 			continue;
 		}
@@ -579,19 +956,28 @@ int websocket_fd_set(int socket, fd_set *set)
 		{
 			continue;
 		}
-		int fd = lws_get_socket_fd(pss->wsi);
+		const int fd = lws_get_socket_fd(pss->wsi);
+		if(fd < 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			|| fd >= FD_SETSIZE
+#endif
+		)
+		{
+			continue;
+		}
 		max = std::max(fd, max);
 		FD_SET(fd, set);
 	}
 	return max;
 }
 
-int websocket_fd_get(int socket, fd_set *set)
+static int websocket_fd_get(int socket, void *set_untyped)
 {
+	fd_set *set = static_cast<fd_set *>(set_untyped);
 	lws_context *context = websocket_context(socket);
 	lws_service(context, -1);
 
-	context_data *ctx_data = contexts_map[context];
+	context_data *ctx_data = static_cast<context_data *>(lws_context_user(context));
 	if(ctx_data->recv_buffer.First() != nullptr)
 	{
 		// Packets already consumed by lws_service are no longer readable on the
@@ -601,7 +987,11 @@ int websocket_fd_get(int socket, fd_set *set)
 	for(lws *wsi : ctx_data->adopted_wsis)
 	{
 		const int fd = lws_get_socket_fd(wsi);
-		if(fd >= 0 && FD_ISSET(fd, set))
+		if(fd >= 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			&& fd < FD_SETSIZE
+#endif
+			&& FD_ISSET(fd, set))
 		{
 			return 1;
 		}
@@ -612,7 +1002,12 @@ int websocket_fd_get(int socket, fd_set *set)
 		{
 			continue;
 		}
-		if(FD_ISSET(lws_get_socket_fd(pss->wsi), set))
+		const int fd = lws_get_socket_fd(pss->wsi);
+		if(fd >= 0
+#if !defined(CONF_FAMILY_WINDOWS)
+			&& fd < FD_SETSIZE
+#endif
+			&& FD_ISSET(fd, set))
 		{
 			return 1;
 		}
@@ -620,5 +1015,21 @@ int websocket_fd_get(int socket, fd_set *set)
 	return 0;
 }
 // NOLINTEND(readability-identifier-naming)
+
+// The transport installs itself, so that linking it is all it takes to be able
+// to open a websocket and nothing has to remember to ask for it.
+static const NETWEBSOCKET WEBSOCKET_TRANSPORT = {
+	websocket_create,
+	websocket_destroy,
+	websocket_recv,
+	websocket_send,
+	websocket_fd_set,
+	websocket_fd_get,
+};
+
+static const struct CWebsocketTransport
+{
+	CWebsocketTransport() { net_websocket_transport(&WEBSOCKET_TRANSPORT); }
+} WEBSOCKET_TRANSPORT_INSTALLER;
 
 #endif

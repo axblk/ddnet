@@ -252,7 +252,7 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
 		float Y = PreviewView.y;
 		float LineWidth = g_Config.m_ClChatWidth * 2 - (RealMsgPaddingX * 1.5f) - RealMsgPaddingTee;
 
-		str_copy(aBuf, Client()->PlayerName());
+		str_copy(aBuf, GameClient()->PlayerName());
 
 		const CAnimState *pIdleState = CAnimState::GetIdle();
 		const float RealTeeSize = Chat.MessageTeeSize() * 2;
@@ -603,10 +603,10 @@ void CMenus::RenderSettingsAppearance(CUIRect MainView)
 
 		// ***** Name Plate Dummy Preview ***** //
 		RightView.HSplitBottom(LineSize, &RightView, &Button);
-		if(DoButton_CheckBox(&m_DummyNamePlatePreview, GameClient()->ActiveConnection() ? Localize("Preview player's name plate") : Localize("Preview dummy's name plate"), m_DummyNamePlatePreview, &Button))
+		if(DoButton_CheckBox(&m_DummyNamePlatePreview, GameClient()->InputSeat() ? Localize("Preview player's name plate") : Localize("Preview dummy's name plate"), m_DummyNamePlatePreview, &Button))
 			m_DummyNamePlatePreview = !m_DummyNamePlatePreview;
 
-		int Dummy = GameClient()->ActiveConnection() != (m_DummyNamePlatePreview ? 1 : 0);
+		int Dummy = GameClient()->InputSeat() != (m_DummyNamePlatePreview ? 1 : 0);
 
 		const vec2 Position = RightView.Center();
 

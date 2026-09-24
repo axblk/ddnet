@@ -2,6 +2,7 @@
 #include <base/mem.h>
 #include <base/net.h>
 #include <base/os.h>
+#include <base/rust.h>
 #include <base/str.h>
 #include <base/time.h>
 
@@ -15,6 +16,8 @@ static constexpr const char *const TOOL_NAME = "twping";
 
 int main(int argc, const char **argv)
 {
+	// A panic in the Rust half should fail the same way an assertion does.
+	rust_panic_use_dbg_assert();
 	CCmdlineFix CmdlineFix(&argc, &argv);
 
 	log_set_global_logger_default();

@@ -81,11 +81,11 @@ void CRaceDemo::OnNewSnapshot()
 		if(ForceStart || (!ServerControl && GameClient()->RaceHelper()->IsStart(PrevPos, Pos)))
 		{
 			if(m_RaceState == RACE_STARTED)
-				Client()->RaceRecord_Stop();
+				ClientNetwork()->RaceRecord_Stop();
 			if(m_RaceState != RACE_PREPARE) // start recording again
 			{
 				GetPath(m_aTmpFilename, sizeof(m_aTmpFilename));
-				Client()->RaceRecord_Start(m_aTmpFilename);
+				ClientNetwork()->RaceRecord_Start(m_aTmpFilename);
 			}
 			m_RaceStartTick = Client()->GameTick(Client()->NetworkSessionId(), GameClient()->ActiveConnection());
 			m_RaceState = RACE_STARTED;
@@ -96,7 +96,7 @@ void CRaceDemo::OnNewSnapshot()
 	if(m_RaceState == RACE_NONE)
 	{
 		GetPath(m_aTmpFilename, sizeof(m_aTmpFilename));
-		Client()->RaceRecord_Start(m_aTmpFilename);
+		ClientNetwork()->RaceRecord_Start(m_aTmpFilename);
 		m_RaceStartTick = Client()->GameTick(Client()->NetworkSessionId(), GameClient()->ActiveConnection());
 		m_RaceState = RACE_PREPARE;
 	}
@@ -181,8 +181,8 @@ void CRaceDemo::OnMapLoad()
 
 void CRaceDemo::StopRecord(int Time)
 {
-	if(Client()->RaceRecord_IsRecording())
-		Client()->RaceRecord_Stop();
+	if(ClientNetwork()->RaceRecord_IsRecording())
+		ClientNetwork()->RaceRecord_Stop();
 
 	if(m_aTmpFilename[0] != '\0')
 	{

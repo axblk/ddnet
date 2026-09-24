@@ -206,37 +206,34 @@ void CLayerTiles::Render(const CEditorMap *pRenderMap)
 	}
 	Graphics()->TextureSet(Texture);
 
-	if(IsEntitiesLayer())
+	// An entity layer draws from the entities texture, where the opaque flag of
+	// a tile describes nothing, so it has no opaque pass to take out - the same
+	// rule the client renders those layers by. A layer without a picture or
+	// with a see-through colour has none either.
+	const bool ForceTransparent = IsEntitiesLayer() || !RenderOpaque;
+	// Layers are created, copied and deserialized in too many places to hand
+	// the graphics over in each of them, and nothing before the first render
+	// needs it. The reader goes through the layer, so it survives every
+	// resize and never has to be built again.
+	if(!m_ChunkSource.m_ReadTile)
 	{
-		Graphics()->BlendNormal();
-		Editor()->RenderMap()->RenderTilemap(m_pTiles, m_Width, m_Height, 32.0f, Color, Texture.IsValid(), TILERENDERFLAG_FORCE_TRANSPARENT | LAYERRENDERFLAG_TRANSPARENT);
+		m_TileChunkCache.OnInit(Graphics());
+		m_ChunkSource.m_ReadTile = [this](int x, int y, unsigned char *pIndex, unsigned char *pFlags, int *pAngleRotate) {
+			const CTile &Tile = m_pTiles[(size_t)y * m_Width + x];
+			*pIndex = Tile.m_Index;
+			*pFlags = Tile.m_Flags;
+		};
 	}
-	else
+	m_ChunkSource.m_Width = m_Width;
+	m_ChunkSource.m_Height = m_Height;
+	m_ChunkSource.m_Textured = Texture.IsValid();
+	if(!ForceTransparent)
 	{
-		// Layers are created, copied and deserialized in too many places to hand
-		// the graphics over in each of them, and nothing before the first render
-		// needs it. The reader goes through the layer, so it survives every
-		// resize and never has to be built again.
-		if(!m_ChunkSource.m_ReadTile)
-		{
-			m_TileChunkCache.OnInit(Graphics());
-			m_ChunkSource.m_ReadTile = [this](int x, int y, unsigned char *pIndex, unsigned char *pFlags, int *pAngleRotate) {
-				const CTile &Tile = m_pTiles[(size_t)y * m_Width + x];
-				*pIndex = Tile.m_Index;
-				*pFlags = Tile.m_Flags;
-			};
-		}
-		m_ChunkSource.m_Width = m_Width;
-		m_ChunkSource.m_Height = m_Height;
-		m_ChunkSource.m_Textured = Texture.IsValid();
-		if(RenderOpaque)
-		{
-			Graphics()->BlendNone();
-			m_TileChunkCache.Render(m_ChunkSource, Color, false, false);
-		}
-		Graphics()->BlendNormal();
-		m_TileChunkCache.Render(m_ChunkSource, Color, true, !RenderOpaque);
+		Graphics()->BlendNone();
+		m_TileChunkCache.Render(m_ChunkSource, Color, false, false);
 	}
+	Graphics()->BlendNormal();
+	m_TileChunkCache.Render(m_ChunkSource, Color, true, ForceTransparent);
 
 	// Render DDRace Layers
 	if(m_RenderOverlays)

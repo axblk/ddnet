@@ -397,6 +397,10 @@ int CDemoRecorder::Stop(IDemoRecorder::EStopMode Mode, const char *pTargetFilena
 		log_info_color(DEMO_PRINT_COLOR, "demo_recorder", "Stopped recording to '%s'", m_aCurrentFilename);
 	}
 
+	// The browser keeps what was written in memory until it is told to put it
+	// away, so a demo that was just recorded would be gone with the page.
+	m_pStorage->SyncPersistentStorage();
+
 	return 0;
 }
 

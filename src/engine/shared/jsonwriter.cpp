@@ -9,6 +9,8 @@
 
 #include <engine/shared/json.h>
 
+#include <cinttypes>
+
 CJsonWriter::CJsonWriter()
 {
 	m_Indentation = 0;
@@ -71,6 +73,16 @@ void CJsonWriter::WriteIntValue(int Value)
 	WriteIndent(false);
 	char aBuf[32];
 	str_format(aBuf, sizeof(aBuf), "%d", Value);
+	WriteInternal(aBuf);
+	CompleteDataType();
+}
+
+void CJsonWriter::WriteInt64Value(int64_t Value)
+{
+	dbg_assert(CanWriteDatatype(), "Cannot write value here");
+	WriteIndent(false);
+	char aBuf[32];
+	str_format(aBuf, sizeof(aBuf), "%" PRId64, Value);
 	WriteInternal(aBuf);
 	CompleteDataType();
 }

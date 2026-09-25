@@ -95,6 +95,7 @@ void thread_detach(void *thread);
 /**
  * Waits on the browser's main thread by giving the browser its turn, which
  * unwinds the program's stack until the wait is over. See `web_unwound`.
+ * A program built without Asyncify, which runs in workers, just waits.
  *
  * @ingroup Threads
  *

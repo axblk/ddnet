@@ -1377,8 +1377,10 @@ protected:
 
 	void FreeImageMemBlock(SMemoryImageBlock<IMAGE_BUFFER_CACHE_ID> &Block);
 
+	// Reset hands the slot's stream memory out again from its start, which is
+	// only right once nothing submitted from this slot can still read it.
 	template<bool FlushForRendering, typename TName>
-	void UploadStreamedBuffer(SStreamMemory<TName> &StreamedBuffer)
+	void UploadStreamedBuffer(SStreamMemory<TName> &StreamedBuffer, bool Reset)
 	{
 		size_t RangeUpdateCount = 0;
 		if(StreamedBuffer.IsUsed(m_CurImageIndex))
@@ -1399,7 +1401,8 @@ protected:
 				if(MemRange.offset + MemRange.size > BufferOfFrame.m_BufferMem.m_Size)
 					MemRange.size = VK_WHOLE_SIZE;
 
-				BufferOfFrame.m_UsedSize = 0;
+				if(Reset)
+					BufferOfFrame.m_UsedSize = 0;
 			}
 			if(RangeUpdateCount > 0 && FlushForRendering)
 			{
@@ -1410,7 +1413,8 @@ protected:
 					SetError(MemoryErrorType(FlushResult, GFX_ERROR_TYPE_OUT_OF_MEMORY_BUFFER), "Flushing the streamed buffers failed.");
 			}
 		}
-		StreamedBuffer.ResetFrame(m_CurImageIndex);
+		if(Reset)
+			StreamedBuffer.ResetFrame(m_CurImageIndex);
 	}
 
 	void CleanBufferPair(size_t ImageIndex, VkBuffer &Buffer, SDeviceMemoryBlock &BufferMem);
@@ -1479,10 +1483,10 @@ protected:
 	void UploadStagingBuffers();
 
 	template<bool FlushForRendering>
-	void UploadNonFlushedBuffers()
+	void UploadNonFlushedBuffers(bool Reset = true)
 	{
-		UploadStreamedBuffer<FlushForRendering>(m_StreamedBuffers);
-		UploadStreamedBuffer<FlushForRendering>(m_StreamedUniformBuffers);
+		UploadStreamedBuffer<FlushForRendering>(m_StreamedBuffers, Reset);
+		UploadStreamedBuffer<FlushForRendering>(m_StreamedUniformBuffers, Reset);
 
 		UploadStagingBuffers();
 	}
@@ -7758,7 +7762,10 @@ bool CCommandProcessorFragment_Vulkan::PrepareReadbackRecording()
 {
 	if(m_RenderPassActive || !FlushRenderCommands())
 		return false;
-	UploadNonFlushedBuffers<true>();
+	// With a surface the frame goes on recording in this slot after the
+	// readback is submitted, so what it streams next has to land behind what
+	// the submitted commands still read, not on top of it.
+	UploadNonFlushedBuffers<true>(!m_Presentation.IsPresentable());
 	if(!m_FrameCommandsRecording)
 		return WaitForFrameSlot() && RestartMainCommandBuffer();
 	return true;

@@ -218,9 +218,9 @@ private:
 	uint64_t m_NextVideoFrameToWrite = 0;
 	bool m_VideoWriterFinished = false;
 	std::thread m_VideoWriterThread;
-	// Frames the converting threads fill and the writer hands back. There are
-	// more of them than there are threads, so that a thread that is done never
-	// waits for the writer to catch up.
+	// Frames the converting threads fill and the writer hands back. A frame is
+	// handed out together with its place in the order, so the pool always
+	// holds the frames the writer needs next.
 	std::mutex m_VideoFrameMutex;
 	std::condition_variable m_VideoFrameCond;
 	std::vector<size_t> m_vFreeVideoFrames;
@@ -236,11 +236,10 @@ private:
 		std::condition_variable m_Cond;
 
 		bool m_Started = false;
-		// Also read while a thread waits for a free frame, which is a wait
-		// under a different lock than the one this is set under.
-		std::atomic<bool> m_Finished = false;
+		bool m_Finished = false;
 		bool m_HasVideoFrame = false;
 		uint64_t m_VideoFrameToFill = 0;
+		size_t m_VideoFrameIndex = 0;
 		int64_t m_VideoFramePts = 0;
 	};
 

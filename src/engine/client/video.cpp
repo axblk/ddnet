@@ -763,15 +763,6 @@ void CVideo::Stop()
 			pVideoThread->m_Finished = true;
 			pVideoThread->m_Cond.notify_all();
 		}
-		// It may be waiting for a frame instead of for work, and there is
-		// nobody left to hand one back. The lock it checks the end of the
-		// recording under has to be taken here too, or the notification can
-		// land while it is on its way into the wait and be lost.
-		{
-			const std::unique_lock<std::mutex> FrameLock(m_VideoFrameMutex);
-			m_VideoFrameCond.notify_all();
-		}
-
 		pVideoThread->m_Thread.join();
 	}
 	m_vpVideoThreads.clear();
@@ -1055,6 +1046,16 @@ void CVideo::SubmitVideoFrame(CImageInfo Image, int64_t Pts)
 		m_vFreeVideoThreads.pop_back();
 		Sequence = m_VideoDispatchSequence++;
 	}
+	// The frame is taken here, in the order of the sequence, and not by the
+	// thread. Threads with a later place could otherwise take the whole pool
+	// while the writer waits for this one, and then nothing hands a frame back.
+	size_t FrameIndex;
+	{
+		std::unique_lock<std::mutex> Lock(m_VideoFrameMutex);
+		m_VideoFrameCond.wait(Lock, [this]() -> bool { return !m_vFreeVideoFrames.empty(); });
+		FrameIndex = m_vFreeVideoFrames.back();
+		m_vFreeVideoFrames.pop_back();
+	}
 
 	m_vVideoBuffers[ThreadIndex].m_Image = std::move(Image);
 
@@ -1062,6 +1063,7 @@ void CVideo::SubmitVideoFrame(CImageInfo Image, int64_t Pts)
 	std::unique_lock<std::mutex> Lock(pVideoThread->m_Mutex);
 	m_SubmittedFrames.fetch_add(1, std::memory_order_relaxed);
 	pVideoThread->m_VideoFrameToFill = Sequence;
+	pVideoThread->m_VideoFrameIndex = FrameIndex;
 	pVideoThread->m_VideoFramePts = Pts;
 	pVideoThread->m_HasVideoFrame = true;
 	pVideoThread->m_Cond.notify_all();
@@ -1246,33 +1248,11 @@ void CVideo::RunVideoThread(size_t ThreadIndex)
 		if(!pThreadData->m_HasVideoFrame)
 			continue;
 		const uint64_t Sequence = pThreadData->m_VideoFrameToFill;
+		const size_t FrameIndex = pThreadData->m_VideoFrameIndex;
 		const int64_t Pts = pThreadData->m_VideoFramePts;
 		// Converting the frame is the long part and touches nothing anybody
 		// else needs, so it happens outside every lock this thread holds.
 		Lock.unlock();
-
-		size_t FrameIndex;
-		{
-			std::unique_lock<std::mutex> FrameLock(m_VideoFrameMutex);
-			m_VideoFrameCond.wait(FrameLock, [&]() -> bool { return !m_vFreeVideoFrames.empty() || pThreadData->m_Finished; });
-			// A recording that ends while this thread waits for the writer to
-			// hand a frame back leaves it nothing to do but stop. The place in
-			// the order was taken before the wait though, so the writer still
-			// has to be given something for it, or it never gets to the frames
-			// behind it and never counts this one as done.
-			if(m_vFreeVideoFrames.empty())
-			{
-				FrameLock.unlock();
-				{
-					const std::unique_lock<std::mutex> WriteLock(m_VideoWriteMutex);
-					m_aPendingVideoWrites[Sequence % m_aPendingVideoWrites.size()] = {m_VideoStream.m_vpFrames.size(), Pts};
-				}
-				m_VideoWriteCond.notify_one();
-				break;
-			}
-			FrameIndex = m_vFreeVideoFrames.back();
-			m_vFreeVideoFrames.pop_back();
-		}
 
 		const bool FrameReady = FillVideoFrame(ThreadIndex, FrameIndex);
 

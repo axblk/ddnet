@@ -551,7 +551,8 @@ TEST(PngDecodeZlib, RefusedBeforeReadingThePixels)
 
 	vFile = Signature();
 	PutUint32(vFile, 0x80000000);
-	vFile.insert(vFile.end(), {'I', 'H', 'D', 'R'});
+	for(const char Letter : {'I', 'H', 'D', 'R'})
+		vFile.push_back(Letter);
 	ExpectSame(vFile, "chunk length");
 
 	vFile = Signature();
